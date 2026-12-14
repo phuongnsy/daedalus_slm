@@ -21,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..gguf_names import gguf_tensors
-from ..layers import LanguageModel, RMSNorm, SwiGLU, causal_attention, rope
+from ..layers import LanguageModel, RMSNorm, SwiGLU, causal_attention, delta_rule, rope
 
 
 @dataclass
@@ -105,15 +105,10 @@ class GatedDeltaNet(nn.Module):
         beta = torch.sigmoid(self.beta(x))  # (B, T, Hv)
         g = -torch.exp(self.A_log) * F.softplus(self.alpha(x) + self.dt_bias)  # log of the decay, <= 0
 
-        S = x.new_zeros(B, Hv, D, D)  # S[key, value]
-        out = []
-        for t in range(T):
-            S = S * torch.exp(g[:, t])[..., None, None]
-            kt, vt = k[:, t], v[:, t]
-            delta = (vt - (S * kt[..., None]).sum(-2)) * beta[:, t, :, None]  # v - S^T k, scaled
-            S = S + kt[..., None] * delta[..., None, :]
-            out.append((S * q[:, t, ..., None]).sum(-2) / D**0.5)
-        y = torch.stack(out, dim=1)  # (B, T, Hv, D)
+        # The module docstring's update, transposed into delta_rule's form (S: value x key, gamma = exp(g)):
+        #   S_t = S_{t-1} (gamma I - gamma beta k k^T) + beta v k^T
+        gamma, beta = torch.exp(g)[..., None], beta[..., None]
+        y = delta_rule(q / D**0.5, gamma.expand_as(k), k, beta * v, -gamma * k, beta * k)  # (B, T, Hv, D)
 
         y = y * torch.rsqrt(y.pow(2).mean(-1, keepdim=True) + c.eps) * self.norm  # RMSNorm per head
         y = y * F.silu(self.z(x).view(B, T, Hv, D))

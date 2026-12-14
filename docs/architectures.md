@@ -11,6 +11,7 @@ What you'll see:
 - the attention family: [gpt2](#gpt2-what-llama-improved-on), [qwen3](#qwen3-steadier-attention-smaller-cache), [qwen3moe](#qwen3moe-more-parameters-same-compute), [gemma3](#gemma3-mostly-local-attention)
 - models without attention: [mamba2](#mamba2-a-state-instead-of-attention), [rwkv7](#rwkv7-an-rnn-that-trains-in-parallel)
 - a hybrid of both: [qwen35](#qwen35-three-linear-layers-to-one-attention-layer)
+- why recurrent models train in chunks: [Why train a recurrence a chunk at a time?](#why-train-a-recurrence-a-chunk-at-a-time)
 
 The `llama` model itself is walked through on [How a language model writes text](how-it-works.md).
 
@@ -32,8 +33,8 @@ The parameter count each model prints first, and the validation loss it prints a
 | `qwen3moe` | 2,569,728 | 1.553 |
 | `gemma3` | 797,184 | 1.544 |
 | `mamba2` | 546,608 | 1.576 |
-| `rwkv7` | 936,064 | not measured yet |
-| `qwen35` | 867,768 | not measured yet |
+| `rwkv7` | 936,064 | 1.554 |
+| `qwen35` | 867,768 | 1.553 |
 
 The {term}`validation loss` is the cross-entropy on text the model never trained on; lower is better, and ln 65 = 4.17 is pure guessing. These are from one run on a GPU after 1,500 steps of 32 × 128 characters, so your numbers will differ in the second decimal, and a longer run can change the order.
 
@@ -150,35 +151,70 @@ Running that loop token by token is slow on a GPU, so training uses a different 
 
 RWKV-7 is a {term}`recurrent` model like `mamba2`, but its state update is a {term}`delta rule`: before writing a new key and value, it removes what the state already holds along that key's direction, at a learned rate. So the state works like a small associative memory it overwrites, instead of one that only decays and accumulates.
 
-```{literalinclude} ../daedalus_slm/archs/rwkv7.py
+`qwen35` uses the same kind of update, so both call one function in `daedalus_slm/layers.py`. Here it is one token at a time:
+
+```{literalinclude} ../daedalus_slm/layers.py
 :language: python
-:start-at: "S = x.new_zeros"
-:end-at: "y = torch.stack"
+:pyobject: delta_rule_loop
 ```
 
 - `S * w` decays each key channel by its own rate.
 - `v k^T` writes the new token.
-- `sa * kk_a` with `sa = S @ (-kk)` is the correction: it reads what S holds for the key direction `kk` and subtracts it, scaled by the learning rate `a`.
+- `Sa * b` reads what S holds along `a` and writes it back along `b`. RWKV-7 sets `a = -kk` and `b = kk × a`, where `kk` is the normalized key and `a` a learned rate, so this term removes the old value stored for `kk` before the new one is added.
 - `S @ r` reads the state with the receptance `r`, RWKV's name for the query.
 
-Each layer also mixes every input with the previous token's ({term}`token shift`), and its feed-forward ("channel mix") uses squared ReLU. Training here runs the loop step by step, which is why `rwkv7` trains slower than the others; the real RWKV code uses a fused GPU kernel for the same loop.
+```{literalinclude} ../daedalus_slm/archs/rwkv7.py
+:language: python
+:start-at: "y = delta_rule("
+:end-at: "y = delta_rule("
+```
+
+Each layer also mixes every input with the previous token's ({term}`token shift`), and its feed-forward ("channel mix") uses squared ReLU.
 
 ## qwen35: three linear layers to one attention layer
 
-Qwen3.5 is a hybrid: three {term}`Gated DeltaNet` layers for every full-attention layer. Gated DeltaNet is {term}`linear attention` with the delta rule, like `rwkv7`'s update with a per-head decay. The linear layers carry most of the context cheaply; the attention layer can still find an exact earlier token, which a fixed state can lose.
+Qwen3.5 is a hybrid: three {term}`Gated DeltaNet` layers for every full-attention layer. The linear layers carry most of the context cheaply; the attention layer can still find an exact earlier token, which a fixed state can lose.
+
+Gated DeltaNet updates its state S per token like this:
+
+1. `S = exp(g) × S` decays the whole state of a head by one learned amount.
+2. `delta = v - Sᵀk` is the error: what the state should return for this key minus what it does return.
+3. `S = S + beta × k deltaᵀ` moves the state toward returning `v` for `k`, at learning rate `beta`.
+4. `o = Sᵀq / √32` reads the state for the query.
+
+Multiplied out and transposed, that's `delta_rule_loop`'s update with `w = exp(g)` in every channel, `a = -exp(g) × k`, `b = beta × k`, and `beta × v` as the value written:
 
 ```{literalinclude} ../daedalus_slm/archs/qwen35.py
 :language: python
-:start-at: "S = x.new_zeros"
-:end-at: "y = torch.stack"
+:start-at: "gamma, beta ="
+:end-at: "y = delta_rule("
 ```
 
-1. `S * exp(g)` decays the whole state of each head.
-2. `vt - S^T k` is the error: what the state should return for this key minus what it does return.
-3. Adding `k ⊗ delta × beta` moves the state toward returning `v` for `k`, at learning rate `beta`.
-4. `S^T q` reads the state for the query.
-
 The attention layer adds an output gate, a per-channel sigmoid that lets each head switch itself off for a token, and RoPE on only 8 of each head's 32 numbers, leaving the rest free to match on content alone.
+
+## Why train a recurrence a chunk at a time?
+
+Guess first: `delta_rule_loop` takes 128 steps for a 128-token sequence, each needing the one before. How much of that can a GPU do at once?
+
+Run as written, very little. Each step is a few operations on tiny matrices, so the GPU finishes each one in microseconds and then waits for Python to start the next. A training step runs the loop in every layer, forward and backward, which adds up to thousands of small operations one after another while the GPU sits mostly idle.
+
+`delta_rule` gets the same result with far fewer steps. It cuts the sequence into chunks of 16 tokens:
+
+- Inside a chunk, a token's state is the chunk's starting state, decayed, plus every earlier write in the chunk, decayed. Those sums for all 16 tokens are a few matrix products, the kind of work a GPU is built for.
+- The delta term makes each write depend on the state before it, so the writes inside a chunk depend on each other. That dependence is a lower-triangular system of equations, and one triangular solve handles a whole chunk.
+- Only the state handed from one chunk to the next is a loop: 8 steps for 128 tokens instead of 128.
+
+`tests/test_delta_rule.py` checks that `delta_rule` and `delta_rule_loop` give the same outputs and gradients, and `test-export` checks both models against llama.cpp, which runs the loop. `mamba2` uses the same idea without the delta term: its state only decays and adds, so the whole sequence fits in one masked matrix product with no loop at all. The real RWKV and Gated DeltaNet code goes one step further and computes the chunked form in one custom GPU kernel.
+
+<details>
+<summary>The chunked form in full</summary>
+
+```{literalinclude} ../daedalus_slm/layers.py
+:language: python
+:pyobject: delta_rule
+```
+
+</details>
 
 <details>
 <summary>Where these ideas appear in real models</summary>

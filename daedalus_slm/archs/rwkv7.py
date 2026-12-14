@@ -21,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from ..gguf_names import gguf_tensors
-from ..layers import LanguageModel
+from ..layers import LanguageModel, delta_rule
 
 
 @dataclass
@@ -93,14 +93,7 @@ class TimeMix(nn.Module):
 
         heads = lambda t: t.view(B, T, H, N)
         r, w, k, v, a = map(heads, (r, w, k, v, a))
-        neg_kk, kk_a = -kk, kk * a
-        S = x.new_zeros(B, H, N, N)  # S[i, j]: value i, key j
-        out = []
-        for t in range(T):
-            sa = S @ neg_kk[:, t, :, :, None]  # (B, H, N, 1)
-            S = S * w[:, t, :, None, :] + v[:, t, :, :, None] * k[:, t, :, None, :] + sa * kk_a[:, t, :, None, :]
-            out.append((S @ r[:, t, :, :, None]).squeeze(-1))
-        y = torch.stack(out, dim=1)  # (B, T, H, N)
+        y = delta_rule(r, w, k, v, -kk, kk * a)  # (B, T, H, N)
 
         y = F.layer_norm(y, (N,), eps=64e-5).reshape(B, T, C)  # norm per head, then scale
         y = y * self.ln_x.weight + self.ln_x.bias

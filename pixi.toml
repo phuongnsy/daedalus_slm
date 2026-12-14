@@ -42,7 +42,7 @@ cpu = ["cpu"]
 
 # Run as modules from the project root, so the root is on sys.path and `import daedalus_slm` works.
 [tasks]
-test = "python -m tests.test_model && python -m tests.test_tokenizer && python -m tests.test_mamba2"
+test = "python -m tests.test_model && python -m tests.test_tokenizer && python -m tests.test_mamba2 && python -m tests.test_delta_rule"
 test-docs = "python -m tests.test_docs"
 fmt = "ruff check --select I --fix . && ruff format ."
 fmt-check = "ruff format --check ."

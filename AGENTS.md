@@ -14,7 +14,7 @@ Run everything through pixi from the repo root; scripts and tests run as modules
 | After changing a model or its export | `ARCH=<arch> STEPS=1500 pixi run train`, then `pixi run test-export` |
 | Docs only | `pixi run docs` |
 
-`test-export` needs a trained `out/<arch>.pt`: an untrained model's scores are nearly tied, so greedy text diverges between runtimes for no real reason. It skips architectures with no checkpoint and says so. Training `rwkv7` and `qwen35` loops over time steps in Python and takes several minutes.
+`test-export` needs a trained `out/<arch>.pt`: an untrained model's scores are nearly tied, so greedy text diverges between runtimes for no real reason. It skips architectures with no checkpoint and says so.
 
 No GPU: add `-e cpu` (`pixi run -e cpu test`).
 
@@ -36,10 +36,10 @@ No GPU: add `-e cpu` (`pixi run -e cpu test`).
 |---|---|
 | `daedalus_slm/archs/<arch>.py` | One architecture: `Config`, `Model`, `write_gguf` and its tensor-name tables |
 | `daedalus_slm/archs/__init__.py` | `ARCHS`, the registry by name |
-| `daedalus_slm/layers.py` | Shared parts (RMSNorm, RoPE, causal attention, SwiGLU) and `LanguageModel` (loss, `generate`) |
+| `daedalus_slm/layers.py` | Shared parts (RMSNorm, RoPE, causal attention, SwiGLU, the delta rule) and `LanguageModel` (loss, `generate`) |
 | `daedalus_slm/tokenizer.py` | `CharTokenizer` |
 | `daedalus_slm/checkpoint.py` | `out/<arch>.pt` format |
 | `daedalus_slm/export.py`, `gguf_names.py` | GGUF header, tokenizer, tensor renaming |
 | `scripts/` | What pixi tasks run: `prepare_data`, `train`, `generate`, `export_gguf` |
-| `tests/` | `test_model`, `test_tokenizer`, `test_mamba2`, `test_docs`, `test_export` |
+| `tests/` | `test_model`, `test_tokenizer`, `test_mamba2`, `test_delta_rule`, `test_docs`, `test_export` |
 | `docs/` | Sphinx (MyST Markdown) site for people learning how LLMs work |

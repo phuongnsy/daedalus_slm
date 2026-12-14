@@ -74,6 +74,86 @@ class SwiGLU(nn.Module):
         return self.down(self.act(self.gate(x)) * self.up(x))
 
 
+def delta_rule_loop(r, w, k, v, a, b):
+    """The state update RWKV-7 and Gated DeltaNet share, one token at a time.
+
+    Per head, a state S (value x key) is updated at each token t and read with r_t:
+        S_t = S_{t-1} (diag(w_t) + a_t b_t^T) + v_t k_t^T
+        o_t = S_t r_t
+    w_t decays each key channel; v_t k_t^T writes the token; the a_t b_t^T term reads what S
+    holds along a_t and writes it back along b_t, which with a = -b removes an old association
+    before the new one is written (the delta rule).
+    All inputs are (B, T, heads, N), and so is the output. delta_rule computes the same thing
+    faster; this version is the reference it's tested against.
+    """
+    B, T, H, N = k.shape
+    S = k.new_zeros(B, H, v.shape[-1], N)
+    out = []
+    for t in range(T):
+        Sa = S @ a[:, t, :, :, None]  # (B, H, value, 1): what S holds along a_t
+        S = S * w[:, t, :, None, :] + Sa * b[:, t, :, None, :] + v[:, t, :, :, None] * k[:, t, :, None, :]
+        out.append((S @ r[:, t, :, :, None]).squeeze(-1))
+    return torch.stack(out, dim=1)
+
+
+def delta_rule(r, w, k, v, a, b, chunk=16):
+    """delta_rule_loop computed a chunk of tokens at a time.
+
+    The loop launches a few tiny GPU operations per token, so the GPU mostly waits. Here the
+    sequence is cut into chunks; inside a chunk every token's contribution is computed at once
+    with matrix products, and only the state passed from chunk to chunk is a loop.
+
+    Write x_t = S_{t-1} a_t. Then S_t = S_{t-1} diag(w_t) + x_t b_t^T + v_t k_t^T, which only
+    decays and adds rank-1 writes, so S at any step in a chunk is S_0 decayed plus every earlier
+    write decayed. x_t itself depends on the earlier x_s, a lower-triangular linear system that
+    triangular_solve handles for the whole chunk at once.
+    """
+    B, T, H, N = k.shape
+    L, pad = chunk, -T % chunk
+    if pad:  # pad with tokens that write nothing and don't decay; their outputs are dropped
+        r, k, v, a, b = (F.pad(t, (0, 0, 0, 0, 0, pad)) for t in (r, k, v, a, b))
+        w = F.pad(w, (0, 0, 0, 0, 0, pad), value=1.0)
+    n = (T + pad) // L
+    # (B, H, chunks, L, N): positions inside a chunk on the second-to-last dimension
+    r, w, k, v, a, b = (t.reshape(B, n, L, H, -1).permute(0, 3, 1, 2, 4) for t in (r, w, k, v, a, b))
+
+    # Decay between steps as exp(difference of cumulative log decays), so it stays in range.
+    cum = torch.log(w).cumsum(-2)  # log of w_1 ... w_t
+    before = cum - torch.log(w)  # log of w_1 ... w_{t-1}
+    i = torch.arange(L, device=k.device)
+    # decay[t, s, j]: how much a write at step s has decayed in key channel j by step t
+    to_prev = (before[..., :, None, :] - cum[..., None, :, :]).masked_fill(
+        (i[None, :] >= i[:, None])[..., None], -torch.inf
+    )
+    to_now = (cum[..., :, None, :] - cum[..., None, :, :]).masked_fill((i[None, :] > i[:, None])[..., None], -torch.inf)
+    to_prev, to_now = to_prev.exp(), to_now.exp()
+
+    def pairs(x, y, decay):  # [t, s] = sum_j x_t[j] y_s[j] decay[t, s, j]
+        return torch.einsum("...tj,...sj,...tsj->...ts", x, y, decay)
+
+    # x = S_0-part + Mab x + Mak v, so x = (I - Mab)^-1 (S_0-part + Mak v).
+    eye = torch.eye(L, dtype=k.dtype, device=k.device)
+    inv = torch.linalg.solve_triangular(
+        eye - pairs(a, b, to_prev), eye.expand(B, H, n, L, L), upper=False, unitriangular=True
+    )
+    x_from_S = inv @ (a * before.exp())  # x = x_from_S @ S_0^T + x_from_v
+    x_from_v = inv @ (pairs(a, k, to_prev) @ v)
+    read_x, read_v = pairs(r, b, to_now), pairs(r, k, to_now) @ v
+    r_decayed = r * cum.exp()
+    last = cum[..., -1:, :]  # decay over the whole chunk
+    b_to_end, v_to_end = b * (last - cum).exp(), v.transpose(-1, -2) @ (k * (last - cum).exp())
+
+    S = k.new_zeros(B, H, v.shape[-1], N)
+    out = []
+    for c in range(n):
+        St = S.transpose(-1, -2)
+        x = x_from_S[:, :, c] @ St + x_from_v[:, :, c]
+        out.append(r_decayed[:, :, c] @ St + read_x[:, :, c] @ x + read_v[:, :, c])
+        S = S * last[:, :, c].exp() + x.transpose(-1, -2) @ b_to_end[:, :, c] + v_to_end[:, :, c]
+    y = torch.stack(out, dim=2)  # (B, H, chunks, L, N)
+    return y.permute(0, 2, 3, 1, 4).reshape(B, n * L, H, -1)[:, :T]
+
+
 class LanguageModel(nn.Module):
     """What every architecture shares: the loss and the sampling loop.
 
