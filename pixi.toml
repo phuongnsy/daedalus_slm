@@ -1,0 +1,46 @@
+[workspace]
+name = "daedalus-slm"
+channels = ["conda-forge"]
+platforms = [
+    "win-64",
+    "linux-64",
+    { name = "win-64-cuda", platform = "win-64", cuda = "13" },
+    { name = "linux-64-cuda", platform = "linux-64", cuda = "13" },
+]
+
+[dependencies]
+python = "3.12.*"
+gguf = ">=0.17"
+
+# The scripts use the GPU when torch can see one and fall back to the CPU, but
+# a CUDA build only installs where an NVIDIA driver is present: elsewhere use -e cpu.
+#
+# llama.cpp is kept below 12767: that build's win-64 tools link OpenSSL 4 without
+# declaring it, every conda-forge Python pins OpenSSL 3, and so they fail to start
+# (missing libcrypto-4-x64.dll).
+[feature.cuda]
+platforms = ["win-64-cuda", "linux-64-cuda"]
+
+[feature.cuda.dependencies]
+pytorch = { version = ">=2.5", build = "cuda*" }
+"llama.cpp" = { version = "<12767", build = "cuda*" }
+
+[feature.cpu]
+platforms = ["win-64", "linux-64"]
+
+[feature.cpu.dependencies]
+pytorch = { version = ">=2.5", build = "cpu*" }
+"llama.cpp" = { version = "<12767", build = "cpu*" }
+
+[environments]
+default = ["cuda"]
+cpu = ["cpu"]
+
+# Run as modules from the project root, so the root is on sys.path and `import daedalus_slm` works.
+[tasks]
+test = "python -m tests.test_model && python -m tests.test_tokenizer"
+data = "python -m scripts.prepare_data"
+train = "python -m scripts.train"
+generate = "python -m scripts.generate"
+export = "python -m scripts.export_gguf"
+test-export = "python -m tests.test_export"
