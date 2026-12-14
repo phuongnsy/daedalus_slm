@@ -1,5 +1,8 @@
 # daedalus-slm
 
+[![CI](https://github.com/phuongnsy/daedalus_slm/actions/workflows/ci.yml/badge.svg)](https://github.com/phuongnsy/daedalus_slm/actions/workflows/ci.yml)
+[![Docs](https://github.com/phuongnsy/daedalus_slm/actions/workflows/docs.yml/badge.svg)](https://phuongnsy.github.io/daedalus_slm/)
+
 Small language models built from scratch in PyTorch to compare architectures: train on any text, run in llama.cpp.
 
 Eight architectures, each one file and about a million parameters, small enough to train on a laptop in minutes. They train on the same text with the same loop, and each exports to llama.cpp, which must write the same text as the PyTorch code.
@@ -32,7 +35,7 @@ The default environment needs an NVIDIA driver for CUDA 13; on a machine without
 
 ## Learn how it works
 
-The docs walk through how a language model writes text, what each architecture changes and why, and how a model gets into an inference engine. Build them with `pixi run docs` and open `docs/_build/html/index.html`.
+[The docs](https://phuongnsy.github.io/daedalus_slm/) walk through how a language model writes text, what each architecture changes and why, and how a model gets into an inference engine. To build them locally, run `pixi run docs` and open `docs/_build/html/index.html`.
 
 ## License
 
