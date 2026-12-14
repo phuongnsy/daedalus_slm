@@ -1,0 +1,21 @@
+@startuml
+' Drawn from daedalus_slm/archs/llama.py (Model.logits) and daedalus_slm/layers.py (LanguageModel.generate).
+title How does "ROMEO:" become the next characters?
+skinparam defaultFontName Arial
+skinparam backgroundColor #ffffff
+skinparam ActivityBackgroundColor #f4f6fa
+skinparam ActivityBorderColor #445566
+
+start
+:text "ROMEO:";
+:CharTokenizer.encode\none id per character\n[30, 27, 25, 17, 27, 10];
+while (write another?) is (yes)
+  :embed\n128 numbers per position;
+  :4 blocks, each:\nRMSNorm, attention, add back\nRMSNorm, feed-forward, add back;
+  :RMSNorm, then output layer\n65 scores per position;
+  :keep the last position's scores\ndivide by temperature, keep top k\nsoftmax into probabilities;
+  :draw one id\nappend it to the ids;
+endwhile
+:CharTokenizer.decode\nids back to text;
+stop
+@enduml

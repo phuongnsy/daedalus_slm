@@ -15,6 +15,8 @@ ruff = ">=0.17.7,<0.18"
 sphinx = ">=9.1.1,<10"
 myst-parser = ">=5.2.0,<6"
 furo = ">=2025.12.19,<2026"
+plantuml = ">=1.2026.10,<2"
+sphinxcontrib-plantuml = ">=0.30,<0.31"
 
 # The scripts use the GPU when torch can see one and fall back to the CPU, but
 # a CUDA build only installs where an NVIDIA driver is present: elsewhere use -e cpu.

@@ -29,6 +29,7 @@ No GPU: add `-e cpu` (`pixi run -e cpu test`).
 - The tokenizer is one token per character; export relies on llama.cpp's `rwkv` tokenizer splitting text the same way (`daedalus_slm/export.py:22`).
 - A new architecture goes in the tuple in `daedalus_slm/archs/__init__.py:13`, in `memory()` in `tests/test_docs.py`, and in the tables in `docs/architectures.md` and `README.md`.
 - When code changes an output the docs print, update the page and `tests/test_docs.py` together.
+- Diagrams are PlantUML files in `docs/diagrams/`, rendered by `pixi run docs`. After editing one, open the built page and look at it: the build only checks that each output is an SVG (`docs/conf.py`).
 
 ## Map
 

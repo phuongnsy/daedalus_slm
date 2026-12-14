@@ -6,6 +6,12 @@ A language model does one thing: given some text, it scores every possible next 
 
 This page follows one prompt, `ROMEO:`, through the `llama` model in `daedalus_slm/archs/llama.py`, from characters to scores to generated text.
 
+```{uml} diagrams/generate.puml
+:alt: The generation loop. The text ROMEO: is encoded into the ids 30, 27, 25, 17, 27, 10. While another character is wanted: the ids are embedded as 128 numbers per position, pass through 4 blocks of RMSNorm, attention and feed-forward with residual adds, go through a final RMSNorm and the output layer to 65 scores per position; the last position's scores are divided by the temperature, cut to the top k and turned into probabilities; one id is drawn and appended, and the loop repeats. At the end the ids are decoded back to text.
+```
+
+Each box is a section below. The loop is the whole of generation: the model never writes more than one character per pass, and each new character is fed back in as input for the next.
+
 What you'll see:
 
 - how text becomes numbers: [What numbers does `ROMEO:` become?](#what-numbers-does-romeo-become)
@@ -13,6 +19,7 @@ What you'll see:
 - what each layer does: [What happens inside a layer?](#what-happens-inside-a-layer)
 - how training works: [How wrong is an untrained model?](#how-wrong-is-an-untrained-model)
 - how generation picks tokens: [How does the model pick the next character?](#how-does-the-model-pick-the-next-character)
+- questions to test yourself: [Check yourself](#check-yourself)
 
 ## What numbers does `ROMEO:` become?
 
@@ -165,3 +172,55 @@ pixi run generate "ROMEO:"        # temperature 0.8
 pixi run generate "ROMEO:" 0.3    # safer, more repetitive
 pixi run generate "ROMEO:" 1.5    # wilder
 ```
+
+## Check yourself
+
+Close this page before you start, and answer each question from memory, on paper if you can. Then open the answer and check. A question you can't answer points to the section to reread.
+
+1. Draw the loop in the diagram at the top: from the text `ROMEO:` to one new character, and back.
+
+   <details><summary>Answer</summary>
+
+   Compare with the diagram. The parts people most often drop are the return arrow (the new id is appended and the whole sequence goes through again) and the step that keeps only the last position's scores.
+
+   </details>
+
+2. Generation uses only the last position's scores. Why does the model produce 65 scores at every position?
+
+   <details><summary>Answer</summary>
+
+   For training. The scores at position *t* predict the token at *t* + 1, so one 128-character chunk gives 128 predictions to check against the real text, all from one pass. See [What shape comes out of the model?](#what-shape-comes-out-of-the-model)
+
+   </details>
+
+3. What does `generate` do with a temperature of 0.001? And with exactly 0?
+
+   <details><summary>Answer</summary>
+
+   At 0.001 it writes the same text as greedy decoding (`top_k=1`): dividing by a tiny number makes the gap between the best score and the rest so large that softmax gives the best character a probability of almost exactly 1. At exactly 0 the division gives infinities, softmax turns them into `nan`, and `torch.multinomial` stops with "probability tensor contains either `inf`, `nan` or element < 0". That's why the code asks for greedy decoding with `top_k=1` rather than a temperature of 0.
+
+   </details>
+
+4. Remove the causal mask from `causal_attention` and train. What happens to the training loss, and to the generated text?
+
+   <details><summary>Answer</summary>
+
+   The training loss drops close to 0, because every position can now read the very character it's asked to predict, one position ahead. In a short run (300 steps, 64-character chunks) the loss reached 0.04, against 1.98 with the mask. Generation then fails: when writing, the next character doesn't exist yet, so there is nothing to copy. In that run, greedy decoding after `ROMEO:` wrote nothing but newlines.
+
+   </details>
+
+5. Without RoPE, shuffle the tokens before the last one. Does attention's output at the last position change?
+
+   <details><summary>Answer</summary>
+
+   No. The last position's output is a weighted average of the earlier values, and both the weights and the values move with their tokens, so shuffling only reorders the terms of the sum. Attention alone sees a bag of tokens, not a sequence. RoPE rotates each query and key by its position, so after a shuffle the scores change.
+
+   </details>
+
+6. An untrained model with a 1,000-character vocabulary: roughly what loss? With a 1-character vocabulary?
+
+   <details><summary>Answer</summary>
+
+   About ln 1000 = 6.91, since a model that knows nothing spreads its probability over all 1,000 characters. With one character the loss is exactly 0: the only choice is always right, so there is nothing to learn. See [How wrong is an untrained model?](#how-wrong-is-an-untrained-model)
+
+   </details>
