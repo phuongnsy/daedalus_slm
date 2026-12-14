@@ -1,0 +1,196 @@
+# The eight architectures
+
+## In one minute
+
+Every model here does the same job, scoring the next character, and trains on the same text with the same loop. The architectures differ in how a position gets information from earlier positions, and in what they spend parameters and memory on. Most of the ideas come from making models cheaper to run at large sizes, so this page asks two questions of each: what changes from `llama`, and what it costs while generating text.
+
+What you'll see:
+
+- a side-by-side comparison: [Which architecture learns fastest?](#which-architecture-learns-fastest)
+- memory while generating: [Which architecture needs the least memory to generate?](#which-architecture-needs-the-least-memory-to-generate)
+- the attention family: [gpt2](#gpt2-what-llama-improved-on), [qwen3](#qwen3-steadier-attention-smaller-cache), [qwen3moe](#qwen3moe-more-parameters-same-compute), [gemma3](#gemma3-mostly-local-attention)
+- models without attention: [mamba2](#mamba2-a-state-instead-of-attention), [rwkv7](#rwkv7-an-rnn-that-trains-in-parallel)
+- a hybrid of both: [qwen35](#qwen35-three-linear-layers-to-one-attention-layer)
+
+The `llama` model itself is walked through on [How a language model writes text](how-it-works.md).
+
+## Which architecture learns fastest?
+
+Guess first: the mixture-of-experts model has three times the parameters of the others. Does it end up with the lowest loss?
+
+```bash
+ARCH=all STEPS=1500 pixi run train
+```
+
+The parameter count each model prints first, and the validation loss it prints at step 1,500:
+
+| `ARCH` | Parameters | Validation loss |
+|---|---|---|
+| `llama` | 869,760 | 1.569 |
+| `gpt2` | 818,048 | 1.652 |
+| `qwen3` | 796,160 | 1.557 |
+| `qwen3moe` | 2,569,728 | 1.553 |
+| `gemma3` | 797,184 | 1.544 |
+| `mamba2` | 546,608 | 1.576 |
+| `rwkv7` | 936,064 | not measured yet |
+| `qwen35` | 867,768 | not measured yet |
+
+The {term}`validation loss` is the cross-entropy on text the model never trained on; lower is better, and ln 65 = 4.17 is pure guessing. These are from one run on a GPU after 1,500 steps of 32 × 128 characters, so your numbers will differ in the second decimal, and a longer run can change the order.
+
+What to read from it: at this size and this little training, the architectures land close together. The differences between them show up mostly in cost (the next section) and at scales this project can't reach. The MoE model does not win by much despite three times the parameters, because each token still uses only 2 of the 8 experts, so its compute per token matches `qwen3`'s.
+
+## Which architecture needs the least memory to generate?
+
+When an attention model generates, it keeps every earlier position's keys and values (the {term}`KV cache`), so its memory grows with every token. A recurrent model keeps a fixed-size {term}`state` instead. Guess: at the full 128-token context, which needs more, `llama`'s cache or `mamba2`'s state?
+
+Numbers of floats kept while generating, from each model's default config:
+
+| `ARCH` | per token | fixed | total at 128 tokens |
+|---|---|---|---|
+| `llama` | 1,024 | 0 | 131,072 |
+| `gpt2` | 1,024 | 0 | 131,072 |
+| `qwen3` | 512 | 0 | 65,536 |
+| `qwen3moe` | 512 | 0 | 65,536 |
+| `gemma3` | 256 | 8,192 | 40,960 |
+| `mamba2` | 0 | 137,216 | 137,216 |
+| `rwkv7` | 0 | 33,792 | 33,792 |
+| `qwen35` | 128 | 14,592 | 30,976 |
+
+At 128 tokens `mamba2`'s state is about the same size as `llama`'s cache. The difference is the shape: `llama` grows by 1,024 floats for every token, so at 100,000 tokens it needs 100 million, while `mamba2` stays at 137,216 forever. That trade, a fixed memory for not being able to look back at exact earlier tokens, is the whole story of the recurrent models below.
+
+- `per token` is 2 (key and value) × layers that attend × {term}`key/value heads <grouped-query attention>` × head size.
+- `gemma3`'s local layers keep only their last 32 positions, so their cache is fixed once full.
+- `qwen35`'s three linear layers have a fixed state; its one attention layer still grows.
+
+## gpt2: what llama improved on
+
+GPT-2 (2019) is the design most later models start from. Llama keeps its overall shape (embed, layers of attention then feed-forward, scores) and changes five parts:
+
+| | `gpt2` | `llama` | Why llama's choice |
+|---|---|---|---|
+| Norm | {term}`LayerNorm` (subtract mean, divide by spread, add bias) | {term}`RMSNorm` (divide by size only) | Same effect, less work |
+| Position | a learned vector per position, added to the input | {term}`RoPE`, a rotation inside attention | Works on relative distance; no table that limits length |
+| Feed-forward | GELU | {term}`SwiGLU` | A learned gate trains better per parameter |
+| Biases | on every linear layer | none | Barely help, cost memory |
+| Output | reuses the embedding matrix ({term}`tied embeddings`) | a separate matrix | Separate is more flexible once the vocabulary is large |
+
+```{literalinclude} ../daedalus_slm/archs/gpt2.py
+:language: python
+:pyobject: Model.logits
+```
+
+`pos_embed` is the learned position table: 128 rows, one per position, which is also why GPT-2 can't read past its training length. `F.linear(..., self.embed.weight)` is the tie: scoring a character uses the same row that described it on the way in.
+
+## qwen3: steadier attention, smaller cache
+
+Qwen 3 is Llama with three changes, all in attention or the output:
+
+- **{term}`QK-norm`**: each head's query and key are RMS-normalized before RoPE. Without it, attention scores can grow during training until softmax saturates on one position; with it, their size stays fixed.
+- **{term}`Grouped-query attention`**: 4 query heads but only 2 key/value heads, each shared by 2 query heads. This halves the KV cache (512 floats per token instead of 1,024) at little cost in quality.
+- **Tied embeddings**, as in GPT-2, which saves 65 × 128 parameters here and hundreds of millions in a real model.
+
+```{literalinclude} ../daedalus_slm/archs/qwen3.py
+:language: python
+:pyobject: Attention.forward
+```
+
+`q_norm` and `k_norm` run on each head's 32 numbers. `causal_attention` sees 4 query heads and 2 key/value heads and repeats each key/value head for its 2 query heads.
+
+## qwen3moe: more parameters, same compute
+
+A {term}`mixture of experts` replaces the one feed-forward network with 8 smaller ones (experts) and a {term}`router` that picks 2 of them for each token. The model has 3 times the parameters but each token runs through the same amount of feed-forward work as `qwen3`, since 2 × 192 = 384.
+
+```{literalinclude} ../daedalus_slm/archs/qwen3moe.py
+:language: python
+:pyobject: MoE.forward
+```
+
+1. `probs` are the router's softmax scores over the 8 experts.
+2. `topk` keeps the best 2, and their scores are renormalized to sum to 1.
+3. Every expert runs on every token here, and unchosen outputs get weight 0. A real implementation sends each token only to its experts; at this size computing all 8 is simpler and just as fast.
+4. The {term}`balance loss` is small when tokens spread evenly over experts. Without it, the router tends to send everything to one or two experts, and the rest never train.
+
+## gemma3: mostly local attention
+
+Gemma 3 makes most layers look only at a recent window, and keeps a few global layers for long-range lookups:
+
+- **Sliding-window layers**: layers 0 and 2 attend only to the last 32 positions (`window`), so their cache stops growing at 32 entries. Layers 1 and 3 are global. Gemma 3 itself uses 5 local layers per global one and a 1,024-token window.
+- Local layers use a lower RoPE base (shorter wavelengths, finer position detail) and global layers a higher one (longer wavelengths, positions far apart stay distinguishable).
+- **Sandwich norms**: a norm after each sublayer as well as before.
+- **GeGLU**: GELU instead of SiLU in the gate. The embedding is multiplied by √128 on the way in.
+
+```{literalinclude} ../daedalus_slm/archs/gemma3.py
+:language: python
+:pyobject: Block.forward
+```
+
+`attn_post_norm` and `ffn_post_norm` are the second half of the sandwich: they normalize each sublayer's result before it's added to the residual.
+
+## mamba2: a state instead of attention
+
+A {term}`state-space model` drops attention. Each layer carries a fixed-size state forward one token at a time: decay what it holds, write the new token, read out a result. The decay, where to write (B) and what to read (C) all depend on the current token, so the model can choose to keep or forget.
+
+```{literalinclude} ../daedalus_slm/archs/mamba2.py
+:language: python
+:start-at: "Per head, the state S"
+:end-before: "Training unrolls"
+```
+
+Running that loop token by token is slow on a GPU, so training uses a different but equal form: the whole sequence at once as a matrix product, which looks like attention with a decay mask in place of softmax. `tests/test_mamba2.py` checks the two forms agree, and llama.cpp, which runs the loop, must produce the same text.
+
+```{literalinclude} ../daedalus_slm/archs/mamba2.py
+:language: python
+:start-at: "# decay[t, s]"
+:end-at: "y = y + self.D"
+```
+
+`cum` is the running sum of `dt × A`, so `exp(cum[t] - cum[s])` is the total decay between positions s and t. `scores` is C·B weighted by that decay, the same T × T table attention builds, and the rest is a weighted sum of inputs.
+
+## rwkv7: an RNN that trains in parallel
+
+RWKV-7 is a {term}`recurrent` model like `mamba2`, but its state update is a {term}`delta rule`: before writing a new key and value, it removes what the state already holds along that key's direction, at a learned rate. So the state works like a small associative memory it overwrites, instead of one that only decays and accumulates.
+
+```{literalinclude} ../daedalus_slm/archs/rwkv7.py
+:language: python
+:start-at: "S = x.new_zeros"
+:end-at: "y = torch.stack"
+```
+
+- `S * w` decays each key channel by its own rate.
+- `v k^T` writes the new token.
+- `sa * kk_a` with `sa = S @ (-kk)` is the correction: it reads what S holds for the key direction `kk` and subtracts it, scaled by the learning rate `a`.
+- `S @ r` reads the state with the receptance `r`, RWKV's name for the query.
+
+Each layer also mixes every input with the previous token's ({term}`token shift`), and its feed-forward ("channel mix") uses squared ReLU. Training here runs the loop step by step, which is why `rwkv7` trains slower than the others; the real RWKV code uses a fused GPU kernel for the same loop.
+
+## qwen35: three linear layers to one attention layer
+
+Qwen3.5 is a hybrid: three {term}`Gated DeltaNet` layers for every full-attention layer. Gated DeltaNet is {term}`linear attention` with the delta rule, like `rwkv7`'s update with a per-head decay. The linear layers carry most of the context cheaply; the attention layer can still find an exact earlier token, which a fixed state can lose.
+
+```{literalinclude} ../daedalus_slm/archs/qwen35.py
+:language: python
+:start-at: "S = x.new_zeros"
+:end-at: "y = torch.stack"
+```
+
+1. `S * exp(g)` decays the whole state of each head.
+2. `vt - S^T k` is the error: what the state should return for this key minus what it does return.
+3. Adding `k ⊗ delta × beta` moves the state toward returning `v` for `k`, at learning rate `beta`.
+4. `S^T q` reads the state for the query.
+
+The attention layer adds an output gate, a per-channel sigmoid that lets each head switch itself off for a token, and RoPE on only 8 of each head's 32 numbers, leaving the rest free to match on content alone.
+
+<details>
+<summary>Where these ideas appear in real models</summary>
+
+| Idea | Here | Real models |
+|---|---|---|
+| RMSNorm, RoPE, SwiGLU | `llama` | Llama 2 and 3, Mistral, Qwen, most open models since 2023 |
+| QK-norm | `qwen3`, `gemma3`, `qwen35` | Qwen 3, Gemma 3, OLMo 2 |
+| Grouped-query attention | `qwen3`, `qwen3moe`, `gemma3`, `qwen35` | Llama 3, Mistral, Qwen 2 and later |
+| Mixture of experts | `qwen3moe` | Mixtral, DeepSeek V3, Qwen 3 MoE, Kimi K2 |
+| Sliding-window layers | `gemma3` | Gemma 2 and 3, Mistral 7B, gpt-oss |
+| State-space layers | `mamba2` | Mamba, Jamba, Nemotron-H, Granite 4 |
+| Delta-rule recurrence | `rwkv7`, `qwen35` | RWKV-7, Qwen3-Next, Qwen3.5, Kimi Linear |
+
+</details>
