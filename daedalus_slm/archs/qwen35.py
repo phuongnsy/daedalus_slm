@@ -89,7 +89,7 @@ class GatedDeltaNet(nn.Module):
         self.dt_bias = nn.Parameter(dt + torch.log(-torch.expm1(-dt)))  # inverse softplus
         self.A_log = nn.Parameter(torch.log(torch.empty(c.v_heads).uniform_(1, 16)))
         self.norm = nn.Parameter(torch.ones(c.state_dim))
-        self.out = nn.Linear(value_dim, c.dim, bias=False)
+        self.out_proj = nn.Linear(value_dim, c.dim, bias=False)
 
     def forward(self, x):
         c = self.c
@@ -117,7 +117,7 @@ class GatedDeltaNet(nn.Module):
 
         y = y * torch.rsqrt(y.pow(2).mean(-1, keepdim=True) + c.eps) * self.norm  # RMSNorm per head
         y = y * F.silu(self.z(x).view(B, T, Hv, D))
-        return self.out(y.reshape(B, T, -1))
+        return self.out_proj(y.reshape(B, T, -1))
 
 
 class Block(nn.Module):
@@ -173,6 +173,7 @@ PER_LAYER = {
     "mixer.dt_bias": "ssm_dt.bias",
     "mixer.A_log": "ssm_a",
     "mixer.norm": "ssm_norm.weight",
+    "mixer.out_proj.weight": "ssm_out.weight",
 }
 
 

@@ -178,7 +178,11 @@ PER_LAYER = {
     "channel_mix.lerp_k": "channel_mix_lerp_k.weight",
     "channel_mix.key.weight": "channel_mix_key.weight",
     "channel_mix.value.weight": "channel_mix_value.weight",
-    **{f"time_mix.{p}{n}{'.weight' if n else ''}": f"time_mix_{p}{n}.weight" for p in "wavg" for n in ("0", "1", "2")},
+    **{
+        f"time_mix.{p}{n}{'' if n == '0' else '.weight'}": f"time_mix_{p}{n}.weight"
+        for p in "wavg"
+        for n in ("0", "1", "2")
+    },
 }
 
 
