@@ -51,4 +51,5 @@ architectures
 inference
 add-architecture
 glossary
+plans/index
 ```

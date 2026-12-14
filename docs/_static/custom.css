@@ -1,0 +1,3 @@
+/* Task lists in docs/plans: the checkbox replaces the bullet. */
+ul.contains-task-list { list-style: none; padding-left: 0.5em; }
+.task-list-item-checkbox { margin-right: 0.5em; }

@@ -44,3 +44,4 @@ No GPU: add `-e cpu` (`pixi run -e cpu test`).
 | `scripts/` | What pixi tasks run: `prepare_data`, `train`, `generate`, `export_gguf` |
 | `tests/` | `test_model`, `test_tokenizer`, `test_mamba2`, `test_delta_rule`, `test_docs`, `test_export` |
 | `docs/` | Sphinx (MyST Markdown) site for people learning how LLMs work |
+| `docs/plans/` | Agreed work not done yet, one page per plan; tick steps as they land, delete the page when the plan is done |

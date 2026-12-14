@@ -8,6 +8,7 @@ author = "daedalus-slm contributors"
 
 extensions = ["myst_parser", "sphinxcontrib.plantuml"]
 myst_heading_anchors = 3  # lets pages link to "page.md#a-heading"
+myst_enable_extensions = ["tasklist"]  # renders "- [ ]" steps in docs/plans as checkboxes
 source_suffix = {".md": "markdown"}
 exclude_patterns = ["_build"]
 
@@ -21,6 +22,8 @@ plantuml_output_format = "svg_img"
 
 html_theme = "furo"
 html_title = "daedalus-slm"
+html_static_path = ["_static"]
+html_css_files = ["custom.css"]
 
 
 def check_diagrams(app, exception):
