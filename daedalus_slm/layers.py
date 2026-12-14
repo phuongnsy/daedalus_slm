@@ -1,4 +1,5 @@
 """Building blocks shared by the architectures, and the base class every model extends."""
+
 import math
 
 import torch
@@ -28,10 +29,10 @@ def rope(x, positions, n_dims=None, neox=False, base=10000.0):
     d = n_dims or x.shape[-1]
     rot, rest = x[..., :d], x[..., d:]
     freqs = 1.0 / (base ** (torch.arange(0, d, 2, device=x.device) / d))
-    angles = positions[:, None] * freqs[None, :]          # (T, d/2)
+    angles = positions[:, None] * freqs[None, :]  # (T, d/2)
     cos, sin = angles.cos(), angles.sin()
     if neox:
-        x1, x2 = rot[..., : d // 2], rot[..., d // 2:]
+        x1, x2 = rot[..., : d // 2], rot[..., d // 2 :]
         rot = torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
     else:
         x1, x2 = rot[..., 0::2], rot[..., 1::2]
@@ -52,9 +53,9 @@ def causal_attention(q, k, v, scale=None, window=None):
         v = v.repeat_interleave(q.shape[1] // v.shape[1], dim=1)
     scores = q @ k.transpose(-2, -1) * (scale or 1 / math.sqrt(q.shape[-1]))
     i = torch.arange(T, device=q.device)
-    hidden = i[None, :] > i[:, None]                      # no looking ahead
+    hidden = i[None, :] > i[:, None]  # no looking ahead
     if window:
-        hidden |= i[None, :] <= i[:, None] - window       # nor too far back
+        hidden |= i[None, :] <= i[:, None] - window  # nor too far back
     scores = scores.masked_fill(hidden, float("-inf"))
     return scores.softmax(dim=-1) @ v
 
@@ -90,8 +91,8 @@ class LanguageModel(nn.Module):
     @torch.no_grad()
     def generate(self, idx, n_tokens, temperature=0.8, top_k=None):
         for _ in range(n_tokens):
-            logits = self.logits(idx[:, -self.config.context:])   # no cache: recompute every step
-            logits = logits[:, -1] / temperature                  # only the last position predicts
+            logits = self.logits(idx[:, -self.config.context :])  # no cache: recompute every step
+            logits = logits[:, -1] / temperature  # only the last position predicts
             if top_k:
                 cutoff = torch.topk(logits, top_k).values[:, -1:]
                 logits = logits.masked_fill(logits < cutoff, float("-inf"))

@@ -1,4 +1,5 @@
 """The checkpoint format: scripts/train.py writes it, the other scripts and tests read it."""
+
 import torch
 
 from .archs import ARCHS

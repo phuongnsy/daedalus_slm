@@ -2,6 +2,7 @@
 
 Tests every architecture with a trained out/<arch>.pt: an untrained model's top scores are
 nearly tied, so small float differences between the two runtimes would flip greedy choices."""
+
 import ast
 import os
 import subprocess
@@ -29,12 +30,16 @@ def check(arch, tmp):
 
     # 1. Tokenizer: the same ids for text with a newline, spaces and punctuation.
     text = "ROMEO:\nWhat, ho! Juliet?"
-    ids = ast.literal_eval(run("llama-tokenize", "-m", gguf_path, "-p", text, "--ids", "--log-disable").strip().splitlines()[-1])
+    ids = ast.literal_eval(
+        run("llama-tokenize", "-m", gguf_path, "-p", text, "--ids", "--log-disable").strip().splitlines()[-1]
+    )
     assert ids == tokenizer.encode(text), ids
 
     # 2. Greedy decoding (always take the top score) writes the same text, up to the full context.
     n = model.config.context - len(PROMPT)
-    got = run("llama-simple", "-m", gguf_path, "-n", str(n), "-ngl", "99", PROMPT).removesuffix("\n")  # it ends with a newline
+    got = run("llama-simple", "-m", gguf_path, "-n", str(n), "-ngl", "99", PROMPT).removesuffix(
+        "\n"
+    )  # it ends with a newline
     idx = torch.tensor([tokenizer.encode(PROMPT)], device=device)
     want = tokenizer.decode(model.generate(idx, n, top_k=1)[0].tolist())
     assert got == want, f"{arch}: llama.cpp:\n{got}\n\nPyTorch:\n{want}"

@@ -1,4 +1,5 @@
 """Llama: RMSNorm before each sublayer, rotary positions, causal attention, SwiGLU feed-forward."""
+
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -13,11 +14,11 @@ from ..layers import LanguageModel, RMSNorm, SwiGLU, causal_attention, rope
 class Config:
     arch: ClassVar[str] = "llama"
     vocab_size: int
-    context: int = 128   # max tokens the model sees at once
-    dim: int = 128       # numbers per token (Llama 3 8B: 4096)
-    n_layers: int = 4    # transformer layers (Llama 3 8B: 32)
-    n_heads: int = 4     # attention heads (Llama 3 8B: 32)
-    ffn_dim: int = 384   # feed-forward width (Llama 3 8B: 14336)
+    context: int = 128  # max tokens the model sees at once
+    dim: int = 128  # numbers per token (Llama 3 8B: 4096)
+    n_layers: int = 4  # transformer layers (Llama 3 8B: 32)
+    n_heads: int = 4  # attention heads (Llama 3 8B: 32)
+    ffn_dim: int = 384  # feed-forward width (Llama 3 8B: 14336)
 
 
 class Attention(nn.Module):
@@ -58,7 +59,7 @@ class Model(LanguageModel):
     def __init__(self, c):
         super().__init__()
         self.config = c
-        self.embed = nn.Embedding(c.vocab_size, c.dim)          # token id -> vector
+        self.embed = nn.Embedding(c.vocab_size, c.dim)  # token id -> vector
         self.layers = nn.ModuleList(Block(c) for _ in range(c.n_layers))
         self.norm = RMSNorm(c.dim)
         self.output = nn.Linear(c.dim, c.vocab_size, bias=False)  # vector -> score per token

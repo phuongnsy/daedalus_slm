@@ -1,4 +1,5 @@
 """Quick checks that every architecture is wired correctly.  Run: pixi run test"""
+
 import math
 
 import torch

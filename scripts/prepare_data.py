@@ -1,4 +1,5 @@
 """Download Tiny Shakespeare (about 1 MB of public-domain plays) to data/input.txt."""
+
 import os
 import urllib.request
 

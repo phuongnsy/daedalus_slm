@@ -5,6 +5,7 @@ scores in a steady range as training goes on. Grouped-query attention: fewer key
 than query heads, so the KV cache is smaller. RoPE uses the "neox" pairing (llama.cpp fixes it
 per architecture), and the output layer reuses the embedding matrix.
 """
+
 from dataclasses import dataclass
 from typing import ClassVar
 
@@ -24,7 +25,7 @@ class Config:
     dim: int = 128
     n_layers: int = 4
     n_heads: int = 4
-    n_kv_heads: int = 2   # each key/value head serves n_heads / n_kv_heads query heads
+    n_kv_heads: int = 2  # each key/value head serves n_heads / n_kv_heads query heads
     head_dim: int = 32
     ffn_dim: int = 384
     eps: float = 1e-6
@@ -70,7 +71,7 @@ class Model(LanguageModel):
         self.embed = nn.Embedding(c.vocab_size, c.dim)
         self.layers = nn.ModuleList(Block(c) for _ in range(c.n_layers))
         self.norm = RMSNorm(c.dim, c.eps)
-        nn.init.normal_(self.embed.weight, std=0.02)   # tied output: keep untrained scores small
+        nn.init.normal_(self.embed.weight, std=0.02)  # tied output: keep untrained scores small
 
     def logits(self, idx):
         x = self.embed(idx)

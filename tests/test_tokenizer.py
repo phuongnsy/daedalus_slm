@@ -1,4 +1,5 @@
 """Checks the tokenizer's laws.  Run: pixi run test"""
+
 from daedalus_slm.tokenizer import CharTokenizer
 
 text = "ROMEO:\nWhat, ho! Juliet?"

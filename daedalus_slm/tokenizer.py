@@ -3,7 +3,7 @@
 
 class CharTokenizer:
     def __init__(self, tokens):
-        self.tokens = list(tokens)                     # token id i is tokens[i]
+        self.tokens = list(tokens)  # token id i is tokens[i]
         self._ids = {t: i for i, t in enumerate(self.tokens)}
 
     @classmethod

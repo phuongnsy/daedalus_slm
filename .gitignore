@@ -3,3 +3,4 @@ out/
 data/
 .pixi/
 *.gguf
+docs/_build/

@@ -1,4 +1,5 @@
 """Generate text from a trained model.  Usage: [ARCH=llama] pixi run generate "ROMEO:" [temperature]"""
+
 import os
 import sys
 

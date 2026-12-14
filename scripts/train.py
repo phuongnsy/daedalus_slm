@@ -3,6 +3,7 @@
 ARCH picks the architectures: one name, a comma-separated list, or "all" (default "llama").
 STEPS sets the number of training steps (default 3000). Each model is saved to out/<arch>.pt.
 """
+
 import os
 
 import torch
@@ -19,8 +20,8 @@ device = "cuda" if torch.cuda.is_available() else "cpu"
 def get_batch(data, context):
     """Random chunks of text; the target is the same chunk shifted one token right."""
     i = torch.randint(len(data) - context - 1, (BATCH,))
-    x = torch.stack([data[j:j + context] for j in i])
-    y = torch.stack([data[j + 1:j + context + 1] for j in i])
+    x = torch.stack([data[j : j + context] for j in i])
+    y = torch.stack([data[j + 1 : j + context + 1] for j in i])
     return x, y
 
 
@@ -35,8 +36,10 @@ def val_loss(model, data):
 def train(arch, tokenizer, train_data, val_data):
     torch.manual_seed(0)
     model = arch.Model(arch.Config(vocab_size=len(tokenizer.tokens))).to(device)
-    print(f"{arch.Config.arch}: {sum(p.numel() for p in model.parameters()):,} parameters, "
-          f"{len(tokenizer.tokens)} tokens in vocabulary, on {device}")
+    print(
+        f"{arch.Config.arch}: {sum(p.numel() for p in model.parameters()):,} parameters, "
+        f"{len(tokenizer.tokens)} tokens in vocabulary, on {device}"
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
     for step in range(STEPS + 1):
         _, loss = model(*get_batch(train_data, model.config.context))

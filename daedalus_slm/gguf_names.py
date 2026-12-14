@@ -11,6 +11,6 @@ def gguf_tensors(model, top, per_layer):
         if name in top:
             out = top[name]
         else:
-            _, i, rest = name.split(".", 2)        # "layers.3.attn.q.weight"
+            _, i, rest = name.split(".", 2)  # "layers.3.attn.q.weight"
             out = f"blk.{i}.{per_layer[rest]}"
         yield out, tensor.float().cpu().numpy()
