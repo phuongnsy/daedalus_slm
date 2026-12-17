@@ -58,6 +58,9 @@ logits
 mixture of experts
   A feed-forward layer split into several experts, with a router that sends each token to only a few of them. Parameters grow with the number of experts; compute per token grows only with the number chosen.
 
+model
+  A calculation with many adjustable numbers, its weights (also called parameters). A language model takes text and gives a score to every possible next token. Training sets the weights; generating text leaves them unchanged.
+
 QK-norm
   Normalizing each head's query and key vectors before computing attention scores, which keeps the scores from growing during training.
 

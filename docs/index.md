@@ -39,6 +39,7 @@ pixi run test                         # check every architecture is wired correc
 pixi run data                         # download Tiny Shakespeare to data/input.txt
 ARCH=llama pixi run train             # train, saves out/llama.pt
 ARCH=llama pixi run generate "ROMEO:"
+pixi run ui                           # or do all of it in the browser, at http://127.0.0.1:8000
 ```
 
 `ARCH` takes `llama`, `gpt2`, `qwen3`, `qwen3moe`, `gemma3`, `mamba2`, `rwkv7`, `qwen35`, a comma-separated list, or `all`.

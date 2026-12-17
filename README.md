@@ -29,11 +29,14 @@ ARCH=qwen3 pixi run train               # train, saves out/qwen3.pt; ARCH=all tr
 ARCH=qwen3 pixi run generate "ROMEO:"   # write 500 characters after a prompt
 ARCH=qwen3 pixi run export              # write out/qwen3.gguf for llama.cpp
 pixi run test-export                    # check llama.cpp writes the same text as PyTorch
+pixi run ui                             # the same steps in a web page, at http://127.0.0.1:8000
 ```
 
-The default environment needs an NVIDIA driver for CUDA 13; on a machine without one, add `-e cpu`: `pixi run -e cpu train`. Put any text you like in `data/input.txt`.
+The default environment needs an NVIDIA driver for CUDA 13; on a machine without one, add `-e cpu`: `pixi run -e cpu train`. To train on your own text, put it in `data/` and run `DATA=data/<name>.txt pixi run train`, or add it on the UI's Dataset page.
 
 ## Learn how it works
+
+`pixi run ui` opens a workbench in the browser: see what a model is, choose or add the text to train on and read all of it, train and test parts marked, with the model's loss at each place, train a model and watch its loss fall, step through one pass inside the model (attention, expert routing, the recurrent models' state), write one letter at a time with every number the sampler uses, and check the export against llama.cpp. Each stage says what happens in one plain sentence, then what the code really does.
 
 [The docs](https://phuongnsy.github.io/daedalus_slm/) walk through how a language model writes text, what each architecture changes and why, and how a model gets into an inference engine. To build them locally, run `pixi run docs` and open `docs/_build/html/index.html`.
 

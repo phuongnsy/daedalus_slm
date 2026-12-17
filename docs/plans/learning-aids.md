@@ -10,7 +10,7 @@ In order of expected value:
 
 - [x] A diagram of the generation loop on [How a language model writes text](../how-it-works.md). A figure earns its place when the reader would otherwise hold many details in mind at once (*How to Solve It*, "Figures"), and the whole pipeline is that case.
 - [x] Check-yourself questions with folded answers at the end of that page, each answer checked against the code.
-- [ ] Temperature and top-k sliders over the trained `llama`'s real scores for the character after `ROMEO:`. The reader guesses first ("the top character's probability at temperature 0.3?"), then moves the slider. `tests/test_docs.py` regenerates the scores.
+- [x] Temperature and top-k sliders over a trained model's real scores: the web UI's Writing page has them, so [How a language model writes text](../how-it-works.md) asks for a guess and links there.
 - [ ] A delta-rule step-through with Next and Back: write key-value pairs into a small state, then rewrite a key and watch the old value go. The reader predicts the next state before each step. Include the case with the delta term off, where the state only adds up and an old value is never removed.
 - [ ] A diagram comparing the architectures' layer stacks, with what each layer keeps in memory while generating, next to the memory table on [The eight architectures](../architectures.md).
 - [ ] One analogy per recurrent model, with where it breaks. For example, the delta-rule state works like a dictionary that overwrites a key, except that its lookups are approximate and keys overlap.

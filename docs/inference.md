@@ -35,6 +35,8 @@ The test, in `tests/test_export.py`, checks two things for each model:
 1. `llama-tokenize` turns `ROMEO:\nWhat, ho! Juliet?` into the same token ids as `CharTokenizer`.
 2. `llama-simple` continues `ROMEO:` greedily for 122 tokens (filling the 128-token context), and the text equals `model.generate(..., top_k=1)`.
 
+**Watch it:** with `pixi run ui` running, [Into llama.cpp](http://127.0.0.1:8000/#ship) exports the model you picked and compares the two texts letter by letter.
+
 ## What's in a GGUF file?
 
 A GGUF file holds three things, all written by `daedalus_slm/export.py` and the architecture's `write_gguf`:

@@ -2,13 +2,15 @@
 
 ## In one minute
 
-A language model does one thing: given some text, it scores every possible next {term}`token`. Generating text is that step in a loop: pick a token from the scores, add it to the text, score again. Training is the same step run on real text, nudging the model's weights so that the token that really came next gets a higher score.
+A language {term}`model` does one thing: given some text, it scores every possible next {term}`token`. Generating text is that step in a loop: pick a token from the scores, add it to the text, score again. Training is the same step run on real text, nudging the model's weights so that the token that really came next gets a higher score.
 
 This page follows one prompt, `ROMEO:`, through the `llama` model in `daedalus_slm/archs/llama.py`, from characters to scores to generated text.
 
 ```{uml} diagrams/generate.puml
 :alt: The generation loop. The text ROMEO: is encoded into the ids 30, 27, 25, 17, 27, 10. While another character is wanted: the ids are embedded as 128 numbers per position, pass through 4 blocks of RMSNorm, attention and feed-forward with residual adds, go through a final RMSNorm and the output layer to 65 scores per position; the last position's scores are divided by the temperature, cut to the top k and turned into probabilities; one id is drawn and appended, and the loop repeats. At the end the ids are decoded back to text.
 ```
+
+**Watch it:** to try this on a model before reading on, run `pixi run ui` and open [What is a language model?](http://127.0.0.1:8000/#model). It gives one text to the same model before and after training.
 
 Each box is a section below. The loop is the whole of generation: the model never writes more than one character per pass, and each new character is fed back in as input for the next.
 
@@ -50,6 +52,8 @@ Real models use {term}`BPE`, which merges frequent character sequences into one 
 ```
 
 `from_text` sorts the characters so the same text always gives the same ids, and `encode` refuses a character it has never seen rather than guessing.
+
+**Watch it:** with `pixi run ui` running, type your own text on [Letters to numbers](http://127.0.0.1:8000/#tokens).
 
 ## What shape comes out of the model?
 
@@ -118,6 +122,8 @@ Attention alone doesn't know where tokens are: shuffling the earlier tokens woul
 
 </details>
 
+**Watch it:** with `pixi run ui` running, [Inside the model](http://127.0.0.1:8000/#inside) shows these numbers for your own text: each head's attention weights, and what each layer would guess if it were the last.
+
 ## How wrong is an untrained model?
 
 Training needs a number that says how wrong the model is. That number is the {term}`cross-entropy loss`: the negative log of the probability the model gave to the right next token, averaged over positions.
@@ -147,6 +153,8 @@ Training (`scripts/train.py`) repeats one step 1,500 or 3,000 times: take 32 ran
 
 The log prints two losses every 250 steps. Train loss is on the text the model learns from; validation loss is on the last 10% of the text, which it never trains on. When validation loss stops falling while train loss keeps going, the model has started memorizing instead of learning patterns. The [architectures page](architectures.md#which-architecture-learns-fastest) compares where each model ends up.
 
+**Watch it:** with `pixi run ui` running, [Training](http://127.0.0.1:8000/#train) takes one step slowly, or runs the whole loop while you watch the loss fall.
+
 ## How does the model pick the next character?
 
 ```{literalinclude} ../daedalus_slm/layers.py
@@ -172,6 +180,8 @@ pixi run generate "ROMEO:"        # temperature 0.8
 pixi run generate "ROMEO:" 0.3    # safer, more repetitive
 pixi run generate "ROMEO:" 1.5    # wilder
 ```
+
+**Watch it:** with `pixi run ui` running, open [Writing](http://127.0.0.1:8000/#write). Guess first: what happens to the best letter's probability when you move the temperature from 0.8 to 0.3? Then move the slider and press Next letter.
 
 ## Check yourself
 
