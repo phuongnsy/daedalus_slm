@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>daedalus-slm workbench</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/js/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the page</a>
+  <aside class="rail">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">d</span>
+      <span>daedalus<br><small>model workbench</small></span>
+    </div>
+    <nav aria-label="Stages">
+      <p class="stage-group" id="shared">Same for every architecture</p>
+      <ol class="stages" aria-labelledby="shared">
+        <li><a href="#model" data-stage="model"><b>What is a language model?</b><span>a guessing machine</span></a></li>
+        <li><a href="#text" data-stage="text"><b>The dataset</b><span>what it reads</span></a></li>
+        <li><a href="#tokens" data-stage="tokens"><b>Letters to numbers</b><span>the tokenizer</span></a></li>
+      </ol>
+      <p class="stage-group" id="per-arch">Changes with the architecture</p>
+      <ol class="stages" aria-labelledby="per-arch" start="4">
+        <li><a href="#inside" data-stage="inside"><b>Inside the model</b><span>one pass, stage by stage</span></a></li>
+        <li><a href="#train" data-stage="train"><b>Training</b><span>how it learns</span></a></li>
+        <li><a href="#write" data-stage="write"><b>Writing</b><span>one letter at a time</span></a></li>
+        <li><a href="#ship" data-stage="ship"><b>Into llama.cpp</b><span>export and check</span></a></li>
+      </ol>
+    </nav>
+    <p class="rail-foot" id="device"></p>
+  </aside>
+  <div class="shell">
+    <header class="topbar">
+      <div class="picker" role="group" aria-label="Architecture" id="archs"></div>
+      <div class="source" role="radiogroup" aria-label="Which weights">
+        <label><input type="radio" name="source" value="trained"> Trained</label>
+        <label><input type="radio" name="source" value="untrained"> Untrained (random)</label>
+      </div>
+    </header>
+    <div id="notice" class="notice" hidden></div>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <div id="updated" class="updated" role="status" hidden></div>
+  <div id="tip" class="tip" role="status" hidden></div>
+</body>
+</html>
