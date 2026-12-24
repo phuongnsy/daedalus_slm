@@ -1,6 +1,6 @@
 // The shell: which architecture and weights are picked, and which page is showing.
 
-import { api } from "./api.js";
+import { api, newPage } from "./api.js";
 import { h } from "./viz.js";
 import model from "./pages/model.js";
 import text from "./pages/text.js";
@@ -16,11 +16,13 @@ export const app = {
   status: null,
   arch: localStorage.getItem("arch") || "llama",
   source: localStorage.getItem("source") || "trained",
-  get info() { return this.status.archs.find((a) => a.name === this.arch); },
+  // A name stored by an older version of the page may no longer exist: then the first one.
+  get info() { return this.status.archs.find((a) => a.name === this.arch) ?? this.status.archs[0]; },
   // Trained weights when a checkpoint exists, else the untrained model, and say so.
   get effectiveSource() { return this.source === "trained" && !this.info.trained ? "untrained" : this.source; },
   async refresh() {
     this.status = await api("/api/status");
+    if (!this.status.archs.some((a) => a.name === this.arch)) this.arch = this.status.archs[0].name;
     drawTop();
   },
   params: new URLSearchParams(),
@@ -32,12 +34,16 @@ const pageOf = () => { const p = location.hash.slice(1).split("?")[0]; return PA
 // untrained and trained model side by side, and the tokenizer has no architecture or weights.
 const USES = { model: ["arch"], tokens: [] };
 
+// A checkpoint saved before checkpoints recorded their text can only be matched by its alphabet.
+export const trainedOn = (a) => a.trained ? (a.checked ? "trained on this dataset" : "trained on a text with this dataset's alphabet")
+  : a.stale ? "trained on another dataset" : "not trained yet";
+
 function drawTop() {
   const box = document.getElementById("archs");
   box.replaceChildren(...app.status.archs.map((a) => h("button", {
     class: "chip", type: "button", "aria-pressed": String(a.name === app.arch), title: a.summary,
     onclick: () => { app.arch = a.name; localStorage.setItem("arch", a.name); drawTop(); route(); },
-  }, h("span", { class: `dot${a.trained ? " on" : a.stale ? " stale" : ""}`, title: a.trained ? "trained on this dataset" : a.stale ? "trained on another dataset" : "not trained yet" }), a.name)));
+  }, h("span", { class: `dot${a.trained ? " on" : a.stale ? " stale" : ""}`, title: trainedOn(a) }), a.name)));
   for (const r of document.querySelectorAll('input[name="source"]')) r.checked = r.value === app.source;
   // Hide a control on a page it doesn't change, so it doesn't look like it does something there.
   const uses = USES[pageOf()] ?? ["arch", "source"];
@@ -65,26 +71,27 @@ function readMore(page) {
   return [h("p", { class: "readmore" }, "Read more in the docs: ", found.flatMap((d, i) => [i ? " · " : "", h("a", { href: d.url, target: "_blank", rel: "noopener" }, d.title)]))];
 }
 
-let current = null;
+// Each visit to a page gets its own box and signal. Leaving aborts the signal: its requests are
+// cancelled and its timers stop, and anything it still draws goes into a box no longer shown.
 async function route() {
   const page = pageOf();
+  const signal = newPage();
   app.params = new URLSearchParams(location.hash.split("?")[1] || "");
   for (const a of document.querySelectorAll(".stages a")) a.setAttribute("aria-current", a.dataset.stage === page ? "page" : "false");
-  if (current && current.leave) current.leave();
-  const main = document.getElementById("main");
-  main.replaceChildren();
+  const box = h("div");
+  document.getElementById("main").replaceChildren(box);
   drawTop();
   if (!app.status.data && !["model", "text"].includes(page)) {
-    main.append(h("div", { class: "card empty" }, h("h2", {}, "First, the model needs a dataset to read"), h("p", {}, "There's no training text yet."), h("a", { class: "btn", href: "#text" }, "Get the text")));
+    box.append(h("div", { class: "card empty" }, h("h2", {}, "First, the model needs a dataset to read"),
+      h("p", {}, app.status.data_error ?? "There's no training text yet."), h("a", { class: "btn", href: "#text" }, "Pick a dataset")));
     return;
   }
-  current = PAGES[page];
   try {
-    const done = current.render(main, app); // every page adds its introduction before it waits for anything
-    main.querySelector(".lede")?.append(...readMore(page));
+    const done = PAGES[page].render(box, app, signal); // every page adds its introduction before it waits for anything
+    box.querySelector(".lede")?.append(...readMore(page));
     await done;
   } catch (e) {
-    main.append(h("p", { class: "error" }, e.message));
+    if (!signal.aborted) box.append(h("p", { class: "error" }, e.message));
   }
 }
 

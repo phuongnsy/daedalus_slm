@@ -7,7 +7,6 @@ export function h(tag, attrs = {}, ...kids) {
     if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
     else if (k === "class") el.className = v;
     else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
-    else if (k === "html") el.innerHTML = v;
     else el.setAttribute(k, v === true ? "" : v);
   }
   for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
@@ -29,7 +28,7 @@ export const pct = (p) => (p >= 0.995 ? "100%" : p < 0.001 ? "<0.1%" : `${(p * 1
 
 // ---- tooltip -------------------------------------------------------------------------------
 const tipEl = () => document.getElementById("tip");
-export function showTip(text, x, y) {
+function showTip(text, x, y) {
   const t = tipEl();
   t.textContent = text;
   t.hidden = false;
@@ -37,14 +36,44 @@ export function showTip(text, x, y) {
   t.style.left = `${Math.min(x + 14, innerWidth - w - 8)}px`;
   t.style.top = `${Math.min(y + 14, innerHeight - hgt - 8)}px`;
 }
-export const hideTip = () => { tipEl().hidden = true; };
+const hideTip = () => { tipEl().hidden = true; };
+// Read aloud by screen readers. Only keyboard moves write here: the pointer's tooltip changes on
+// every mouse move, which would be read out without end.
+const say = (text) => { document.getElementById("say").textContent = text; };
 export function tip(el, text) {
   el.addEventListener("mousemove", (e) => showTip(typeof text === "function" ? text(e) : text, e.clientX, e.clientY));
   el.addEventListener("mouseleave", hideTip);
-  el.addEventListener("focus", () => { const r = el.getBoundingClientRect(); showTip(typeof text === "function" ? text() : text, r.left, r.bottom); });
+  el.addEventListener("focus", () => { const r = el.getBoundingClientRect(), t = typeof text === "function" ? text() : text; showTip(t, r.left, r.bottom); say(t); });
   el.addEventListener("blur", hideTip);
   return el;
 }
+
+// The keyboard's way to what the pointer shows: Tab to a picture, then the arrow keys move a cursor
+// over its rows and columns, and each value is shown and read aloud. at(r, k) is where the cursor
+// is on screen. Starts on the last row, the one the pictures point at.
+function cursor(el, rows, cols, text, at) {
+  let r = rows - 1, k = 0;
+  el.tabIndex = 0;
+  const showAt = () => { const t = text(r, k), [x, y] = at(r, k); showTip(t, x, y); say(t); };
+  el.addEventListener("focus", showAt);
+  el.addEventListener("blur", hideTip);
+  el.addEventListener("keydown", (e) => {
+    const move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], Home: [0, -cols], End: [0, cols] }[e.key];
+    if (!move) return;
+    r = Math.max(0, Math.min(rows - 1, r + move[0]));
+    k = Math.max(0, Math.min(cols - 1, k + move[1]));
+    showAt();
+    e.preventDefault();
+    e.stopPropagation(); // the arrows move the cursor here, not the page's steps
+  });
+  return () => [r, k];
+}
+// Where cell (r, k) of a rows × cols picture is, as a screen point.
+const cellAt = (el, rows, cols) => (r, k) => {
+  const b = el.getBoundingClientRect();
+  return [b.left + ((k + 0.5) / cols) * b.width, b.top + ((r + 0.5) / rows) * b.height];
+};
+const rectOf = (el) => { const b = el.getBoundingClientRect(); return [b.left, b.bottom]; };
 
 // ---- colors --------------------------------------------------------------------------------
 const dark = () => matchMedia("(prefers-color-scheme: dark)").matches;
@@ -71,11 +100,11 @@ export const series = (i) => (dark() ? ["#338ced", "#e76624", "#00a888"] : ["#25
 // Text on a seq() fill: dark ink on the light half, white on the deep half (reversed in dark mode).
 export const inkOn = (t) => ((t > 0.55) !== dark() ? "#ffffff" : "#16202e");
 
-export function legendSeq(lo, hi, what) {
+function legendSeq(lo, hi, what) {
   const g = Array.from({ length: 8 }, (_, i) => seq(i / 7)).join(",");
   return h("div", { class: "legend" }, h("span", {}, lo), h("span", { class: "ramp", style: { background: `linear-gradient(90deg,${g})` } }), h("span", {}, hi), what && h("span", {}, what));
 }
-export function legendDiv(max, what) {
+function legendDiv(max, what) {
   const g = Array.from({ length: 9 }, (_, i) => div(i / 4 - 1)).join(",");
   return h("div", { class: "legend" }, h("span", {}, `−${fmt(max, 2)}`), h("span", { class: "ramp", style: { background: `linear-gradient(90deg,${g})` } }), h("span", {}, `+${fmt(max, 2)}`), what && h("span", {}, what));
 }
@@ -101,9 +130,12 @@ export function tiles(items, opts = {}) {
       const m = opts.mark(i);
       if (m) t.append(h("span", { class: `mark ${m}`, "aria-label": m === "good" ? "right" : "wrong" }, m === "good" ? "✓" : "✗"));
     }
-    if (opts.tip) tip(t, () => opts.tip(i));
+    if (opts.tip && opts.onClick) tip(t, () => opts.tip(i));
+    else if (opts.tip) t.addEventListener("mousemove", (e) => showTip(opts.tip(i), e.clientX, e.clientY)), t.addEventListener("mouseleave", hideTip);
     wrap.append(t);
   });
+  // Tiles that only show a tip are one stop for the keyboard, not one per letter.
+  if (opts.tip && !opts.onClick && items.length) cursor(wrap, 1, items.length, (_, i) => opts.tip(i), (_, i) => rectOf(wrap.children[i]));
   return wrap;
 }
 
@@ -118,6 +150,7 @@ export function strip(v, tipText, outlined = []) {
     showTip(tipText(i), e.clientX, e.clientY);
   });
   svg.addEventListener("mouseleave", hideTip);
+  cursor(svg, 1, n, (_, i) => tipText(i), cellAt(svg, 1, n));
   return svg;
 }
 
@@ -139,6 +172,7 @@ export function block(v, rows, tipText, height, scale = "div") {
     showTip(tipText(r, k, v[r * cols + k]), e.clientX, e.clientY);
   });
   c.addEventListener("mouseleave", hideTip);
+  cursor(c, rows, cols, (r, k) => tipText(r, k, v[r * cols + k]), cellAt(c, rows, cols));
   return h("div", { class: "block", style: { height: `${height}px` } }, c,
     h("span", { class: "last", style: { top: `${((rows - 1) / rows) * 100}%`, height: `${100 / rows}%` } }));
 }
@@ -172,6 +206,13 @@ export function heatmap(o) {
   if (o.tip) c.addEventListener("mousemove", (e) => { const [r, k] = at(e); showTip(o.tip(r, k, o.v[r * o.cols + k]), e.clientX, e.clientY); });
   c.addEventListener("mouseleave", hideTip);
   if (o.onClick) c.addEventListener("click", (e) => o.onClick(...at(e)));
+  if (o.tip) {
+    const where = cursor(c, o.rows, o.cols, (r, k) => o.tip(r, k, o.v[r * o.cols + k]), (r, k) => {
+      const b = c.getBoundingClientRect(), sx = b.width / c.width, sy = b.height / c.height;
+      return [b.left + (L + (k + 0.5) * cw) * sx, b.top + (Tp + (r + 0.5) * ch) * sy];
+    });
+    if (o.onClick) c.addEventListener("keydown", (e) => { if (e.key === "Enter") o.onClick(...where()); });
+  }
   const legend = o.scale === "div" ? legendDiv(max, o.what) : legendSeq("0", fmt(max, 2), o.what);
   return h("div", { class: "heat" }, c, o.legend === false ? null : legend);
 }
@@ -193,9 +234,11 @@ export function hbars(items, o = {}) {
     g.append(s("rect", { x: Math.min(x0, x1), y: y + 3, width: Math.max(1, Math.abs(x1 - x0)), height: rowH - 6, rx: 3, fill: d.color || series(0) }));
     g.append(s("text", { x: width - valueW + 6, y: y + rowH * 0.68, class: "tick" }, d.text ?? fmt(d.value, o.digits ?? 3)));
     g.append(s("rect", { x: 0, y, width, height: rowH, fill: "transparent" }));
-    if (d.tip) tip(g, d.tip);
+    if (d.tip) g.addEventListener("mousemove", (e) => showTip(d.tip, e.clientX, e.clientY)), g.addEventListener("mouseleave", hideTip);
     svg.append(g);
   });
+  // Without a tip, the label and value are already text in the picture.
+  if (items.some((d) => d.tip)) cursor(svg, items.length, 1, (i) => items[i].tip ?? `${items[i].label}: ${items[i].text ?? fmt(items[i].value)}`, (i) => rectOf(svg.children[i]));
   if (min < 0) svg.append(s("line", { x1: x0, x2: x0, y1: 0, y2: items.length * rowH + 4, class: "axis" }));
   return svg;
 }
@@ -211,9 +254,10 @@ export function vbars(values, labels, o = {}) {
     g.append(s("rect", { x: i * colW + 1, y: height - bh, width: colW - 2, height: bh, rx: Math.min(3, (colW - 2) / 2), fill: o.color ? o.color(i) : series(0) }));
     g.append(s("text", { x: i * colW + colW / 2 + 1, y: height + 13, "text-anchor": "middle", class: "lbl tick" }, show(labels[i])));
     g.append(s("rect", { x: i * colW, y: 0, width: colW, height: height + lab, fill: "transparent" }));
-    if (o.tip) tip(g, () => o.tip(i));
+    if (o.tip) g.addEventListener("mousemove", (e) => showTip(o.tip(i), e.clientX, e.clientY)), g.addEventListener("mouseleave", hideTip);
     svg.append(g);
   });
+  if (o.tip) cursor(svg, 1, values.length, (_, i) => o.tip(i), cellAt(svg, 1, values.length));
   svg.append(s("line", { x1: 0, x2: values.length * colW + 2, y1: height, y2: height, class: "axis" }));
   return svg;
 }
@@ -252,19 +296,24 @@ export function lineChart({ series: lines, refs = [], width = 640, height = 260,
   const cross = s("line", { y1: m.t, y2: height - m.b, class: "axis", visibility: "hidden" });
   svg.append(cross);
   svg.append(s("rect", { x: m.l, y: m.t, width: width - m.l - m.r, height: height - m.t - m.b, fill: "transparent" }));
-  svg.addEventListener("mousemove", (e) => {
-    const b = svg.getBoundingClientRect();
-    const x = ((e.clientX - b.left - m.l) / (width - m.l - m.r)) * X;
+  // Every line's value nearest to step x, with the crosshair moved there.
+  const readAt = (x) => {
     const lines_ = lines.map((l) => {
       let best = null;
       for (const p of l.points) if (!best || Math.abs(p[0] - x) < Math.abs(best[0] - x)) best = p;
       return best && `${l.name}: ${best[1].toFixed(3)} (step ${best[0]})`;
     }).filter(Boolean);
-    if (!lines_.length) return;
     cross.setAttribute("x1", sx(Math.max(0, Math.min(X, x)))); cross.setAttribute("x2", sx(Math.max(0, Math.min(X, x))));
-    cross.setAttribute("visibility", "visible");
-    showTip(lines_.join("\n"), e.clientX, e.clientY);
+    cross.setAttribute("visibility", lines_.length ? "visible" : "hidden");
+    return lines_.join("\n");
+  };
+  svg.addEventListener("mousemove", (e) => {
+    const b = svg.getBoundingClientRect();
+    const text = readAt(((e.clientX - b.left - m.l) / (width - m.l - m.r)) * X);
+    if (text) showTip(text, e.clientX, e.clientY);
   });
+  const longest = lines.reduce((a, l) => (l.points.length > a.length ? l.points : a), []);
+  if (longest.length) cursor(svg, 1, longest.length, (_, k) => readAt(longest[k][0]), (_, k) => { const b = svg.getBoundingClientRect(); return [b.left + sx(longest[k][0]), b.top + m.t]; });
   svg.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); hideTip(); });
   if (onClick) {
     svg.style.cursor = "pointer";
@@ -277,7 +326,7 @@ export function lineChart({ series: lines, refs = [], width = 640, height = 260,
 // steps: [{name, render() -> Node}]. Back/Next buttons and the arrow keys move between them.
 export function stepper(steps, start = 0, onChange, { names = true } = {}) {
   let at = start;
-  const bar = h("div", { class: "stepper", role: "tablist" });
+  const bar = h("div", { class: "stepper", role: "group", "aria-label": "Steps" });
   const body = h("div");
   const back = h("button", { class: "btn ghost", type: "button", onclick: () => go(at - 1) }, "← Back");
   const next = h("button", { class: "btn", type: "button", onclick: () => go(at + 1) }, "Next →");

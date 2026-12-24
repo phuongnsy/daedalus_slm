@@ -9,7 +9,7 @@ export default {
     main.append(h("h1", {}, "Into llama.cpp"));
     main.append(lede(
       "Pack the model's numbers into one file that a different program, llama.cpp, can run. If both programs write exactly the same letters, the packing was right.",
-      ["daedalus_slm/export.py writes ", code(`out/${info.name}.gguf`), ": the settings, the 65-letter vocabulary and every weight under llama.cpp's names. Then both write greedily (always the top letter, top-k 1), so the two texts must match letter for letter. ", code("pixi run test-export"), " runs the same check for every trained model."],
+      ["daedalus_slm/export.py writes ", code(`out/${info.name}.gguf`), `: the settings, the ${info.config.vocab_size}-letter vocabulary and every weight under llama.cpp's names. Then both write greedily (always the top letter, top-k 1), so the two texts must match letter for letter. `, code("pixi run test-export"), " runs the same check for every trained model."],
     ));
     if (!info.trained) {
       main.append(h("div", { class: "card empty" }, h("h2", {}, `There's no trained ${info.name} yet`), h("p", {}, "An untrained model's scores are almost tied, so tiny rounding differences between the two programs would flip its choices and the check would mean nothing. Train it first."), h("a", { class: "btn", href: "#train" }, "Go to Training")));

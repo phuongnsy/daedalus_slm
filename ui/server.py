@@ -19,16 +19,16 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from daedalus_slm.archs import ARCHS
-from daedalus_slm.checkpoint import load, path
+from daedalus_slm.checkpoint import data_id, load, path
 from daedalus_slm.export import export
 from scripts import prepare_data
-from scripts.train import STEPS, device, load_data
+from scripts.train import STEPS, device, new_model, split_text
 
 from . import links, probe, reload, trainer
 from .dataset import check, clean
@@ -42,9 +42,23 @@ STARTED = uuid.uuid4().hex  # a new one after each restart, so the page can tell
 CODE = reload.code()  # the code this process is running
 
 
+HOSTS = {"127.0.0.1", "localhost"}
+
+
 @app.middleware("http")
-async def no_stale_files(request, call_next):
-    """Without this, a browser may keep using its old copy of a changed script."""
+async def local_only(request, call_next):
+    """Answer only this machine's own pages, and stop a browser keeping old copies of scripts.
+
+    The Host check stops another website reaching the API through a DNS name that points here
+    (DNS rebinding). The Origin check stops another website's page sending a POST that needs no
+    preflight, such as starting a download or stopping a run.
+    """
+    host = request.headers.get("host", "")
+    if host.rsplit(":", 1)[0] not in HOSTS:
+        return JSONResponse({"detail": f"This server only answers 127.0.0.1, not {host}."}, status_code=403)
+    origin = request.headers.get("origin")
+    if request.method != "GET" and origin is not None and origin.split("://", 1)[-1] != host:
+        return JSONResponse({"detail": "Requests from other websites are refused."}, status_code=403)
     response = await call_next(request)
     response.headers["Cache-Control"] = "no-cache"
     return response
@@ -55,7 +69,9 @@ ACTIVE = ".dataset"  # in DATA_DIR: the file name of the dataset the UI trains o
 MIN_CHARS = 2000  # enough for a test part longer than one context window
 
 _lock = threading.Lock()
-_data = None  # (dataset path, its mtime, text, tokenizer, train ids, val ids), loaded once per dataset
+_data = None  # (dataset path, its mtime, text, tokenizer, train ids, val ids, data id), once per dataset
+_facts = {}  # (arch, vocab size) -> what /api/status says about an untrained model of that size
+_sources = {}  # arch -> probe.source() of its model: the code doesn't change while the server runs
 _models = {}  # (arch, source) -> (model, checkpoint mtime)
 _vocabs = {}  # checkpoint path -> (mtime, vocabulary it was trained with)
 _traces = OrderedDict()  # trace id -> raw trace, for the state view; the last few only
@@ -74,31 +90,49 @@ def dataset_path():
     return DATA_DIR / (f.read_text(encoding="utf-8").strip() if f.exists() else "input.txt")
 
 
-def dataset():
-    """(path, text, tokenizer, train ids, val ids) of the active dataset; reloaded when it changes."""
-    global _data
-    p = dataset_path()
+def read_dataset(p):
+    """The text of a dataset file, or an HTTPException saying why it can't be trained on.
+
+    Every way a dataset gets used (picked on the page, named in data/.dataset, added) passes
+    through here or tidy(), so a broken file is refused before anything depends on it.
+    """
     if not p.exists():
         raise HTTPException(409, "No dataset yet: download one or add your own on the Dataset page.")
+    try:
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise HTTPException(422, f"{p.name} isn't UTF-8 text: save it as UTF-8, then pick it again.") from None
+    if len(text) < MIN_CHARS:
+        raise HTTPException(422, f"{p.name} has {len(text):,} characters; a dataset needs at least {MIN_CHARS:,}.")
+    return text
+
+
+def dataset():
+    """(path, text, tokenizer, train ids, val ids, data id) of the active dataset, reloaded when it changes."""
+    global _data
+    p = dataset_path()
     with _lock:
-        if _data is None or _data[0] != p or _data[1] != p.stat().st_mtime:
-            tokenizer, train_ids, val_ids = load_data(p)
-            _data = (p, p.stat().st_mtime, p.read_text(encoding="utf-8"), tokenizer, train_ids, val_ids)
+        if _data is None or _data[0] != p or not p.exists() or _data[1] != p.stat().st_mtime:
+            text = read_dataset(p)
+            tokenizer, train_ids, val_ids = split_text(text)
+            text_id = data_id(tokenizer, train_ids, val_ids)
+            _data = (p, p.stat().st_mtime, text, tokenizer, train_ids, val_ids, text_id)
             _models.clear()  # a new text means a new vocabulary, so cached models no longer fit
         return _data[0], *_data[2:]
 
 
 def data():
     """(tokenizer, train ids, val ids) of the active dataset."""
-    return dataset()[2:]
+    return dataset()[2:5]
 
 
-def checkpoint_vocab(arch):
-    """The vocabulary out/<arch>.pt was trained with, so the page can tell a stale checkpoint."""
+def checkpoint_data(arch):
+    """(vocabulary, data id) out/<arch>.pt was trained with; the id is None in older checkpoints."""
     p = path(arch)
     mtime = os.path.getmtime(p)
     if _vocabs.get(p, (None,))[0] != mtime:
-        _vocabs[p] = (mtime, torch.load(p, map_location="cpu")["chars"])
+        ckpt = torch.load(p, map_location="cpu")
+        _vocabs[p] = (mtime, (ckpt["chars"], ckpt.get("data")))
     return _vocabs[p][1]
 
 
@@ -120,12 +154,8 @@ def get_model(arch, source):
                 _models[(arch, source)] = (model, mtime)
             return _models[(arch, source)][0], tokenizer
         if (arch, source) not in _models:
-            torch.manual_seed(0)
-            module = ARCHS[arch]
-            _models[(arch, source)] = (
-                module.Model(module.Config(vocab_size=len(tokenizer.tokens))).to(device).eval(),
-                0,
-            )
+            with trainer.private_rng():  # built the way training starts, without disturbing a run
+                _models[(arch, source)] = (new_model(ARCHS[arch], tokenizer).eval(), 0)
         return _models[(arch, source)][0], tokenizer
 
 
@@ -144,41 +174,59 @@ def index():
 @app.get("/api/version")
 def version():
     """Changes when the page's files change or the server restarts: the page then reloads itself."""
-    return f"{STARTED} {max(reload.files('ui/static/**/*').values())}"
+    newest = max((f.stat().st_mtime_ns for f in STATIC.rglob("*") if f.is_file()), default=0)
+    return f"{STARTED} {newest}"
+
+
+def facts(name, vocab_size):
+    """What the page shows about an architecture that doesn't depend on its weights."""
+    if (name, vocab_size) not in _facts:
+        module = ARCHS[name]
+        c = module.Config(vocab_size=vocab_size)
+        with trainer.private_rng(0):
+            model = module.Model(c)
+        _facts[(name, vocab_size)] = {
+            "name": name,
+            "summary": (module.__doc__ or "").strip().split("\n")[0],
+            "doc": (module.__doc__ or "").strip(),
+            "docs": links.arch_link(name),
+            "params": sum(p.numel() for p in model.parameters()),
+            "config": dict(vars(c)),
+            "layers": [probe.layer_kind(model, i) for i in range(c.n_layers)],
+            "parts": {k: sum(p.numel() for p in ps) for k, ps in trainer.parts(model).items()},
+        }
+    return _facts[(name, vocab_size)]
 
 
 @app.get("/api/status")
 def status():
-    have_data = dataset_path().exists()
-    vocab = data()[0].tokens if have_data else None
+    try:
+        _, _, tokenizer, train_ids, _, text_id = dataset()
+        vocab, data_error, prompt = tokenizer.tokens, None, tokenizer.decode(trainer.prompt_ids(tokenizer, train_ids))
+    except HTTPException as e:  # no dataset yet, or a broken one: the page offers to pick another
+        vocab, text_id, data_error, prompt = None, None, e.detail, None
     archs = []
-    for name, module in ARCHS.items():
-        c = module.Config(vocab_size=len(vocab) if vocab else 65)
-        torch.manual_seed(0)
-        model = module.Model(c)
+    for name in ARCHS:
         exists = os.path.exists(path(name))
-        trained = exists and checkpoint_vocab(name) == vocab
+        chars, trained_on = checkpoint_data(name) if exists else (None, None)
+        # A checkpoint from before data ids has None: then only the alphabet can be compared.
+        trained = exists and vocab is not None and chars == vocab and trained_on in (text_id, None)
         archs.append(
             {
-                "name": name,
-                "summary": (module.__doc__ or "").strip().split("\n")[0],
-                "doc": (module.__doc__ or "").strip(),
-                "docs": links.arch_link(name),
-                "params": sum(p.numel() for p in model.parameters()),
-                "config": {k: v for k, v in vars(c).items()},
-                "layers": [probe.layer_kind(model, i) for i in range(c.n_layers)],
-                "parts": {k: sum(p.numel() for p in ps) for k, ps in trainer.parts(model).items()},
+                **facts(name, len(vocab) if vocab else 65),
                 "trained": trained,
+                "checked": trained and trained_on is not None,  # the same text, not only the same alphabet
                 "stale": exists and not trained,  # trained on another dataset
                 "trained_at": os.path.getmtime(path(name)) if exists else None,
             }
         )
     return {
         "device": device if device == "cpu" else f"cuda ({torch.cuda.get_device_name()})",
-        "data": have_data,
+        "data": vocab is not None,
+        "data_error": data_error if dataset_path().exists() else None,
         "dataset": dataset_path().name,
+        "prompt": prompt,  # where samples start: the dataset's first line
         "docs": links.links(),
-        "default_steps": STEPS,
         "archs": archs,
         "training": _run.snapshot(len(_run.losses)) if _run else None,
         "llama_cpp": shutil.which("llama-simple") is not None,
@@ -186,7 +234,7 @@ def status():
 
 
 def training_now():
-    return _run is not None and _run.state in ("starting", "running")
+    return _run is not None and _run.state in ("starting", "running", "saving")
 
 
 def select_dataset(name):
@@ -194,19 +242,24 @@ def select_dataset(name):
         raise HTTPException(409, "A model is training on the current dataset: stop it before changing datasets.")
     if not (DATA_DIR / name).exists():
         raise HTTPException(404, f"No dataset called {name} in {DATA_DIR}/.")
+    read_dataset(DATA_DIR / name)  # refuse a file that can't be trained on before it becomes the active one
     (DATA_DIR / ACTIVE).write_text(name, encoding="utf-8")
     return text_info()
 
 
 @app.post("/api/data/download")
 def download():
-    prepare_data.main()
+    """Fetch Tiny Shakespeare to data/input.txt, unless a file of that name is already there."""
+    if training_now():
+        raise HTTPException(409, "A model is training on the current dataset: stop it before changing datasets.")
+    if not (DATA_DIR / "input.txt").exists():
+        prepare_data.main()
     return select_dataset("input.txt")
 
 
 @app.get("/api/data")
 def text_info():
-    p, text, tokenizer, train_ids, val_ids = dataset()
+    p, text, tokenizer, train_ids, val_ids, _ = dataset()
     counts = Counter(text)
     return {
         "name": p.name,
@@ -279,7 +332,7 @@ def choose_dataset(body: DatasetChoice):
 
 @app.get("/api/dataset/text")
 def dataset_text(start: int = 0, length: int = 4000):
-    _, text, _, train_ids, _ = dataset()
+    _, text, _, train_ids, _, _ = dataset()
     start = max(0, min(start, len(text)))
     length = max(1, min(length, 20_000))
     return {"start": start, "text": text[start : start + length], "total": len(text), "split": len(train_ids)}
@@ -310,7 +363,7 @@ def passage_loss(body: PassageRequest):
     with torch.no_grad():
         probs = model.logits(x[None])[0].softmax(-1)
     p = probs.gather(-1, y[:, None])[:, 0]
-    top = probs.topk(3, dim=-1)
+    top = probs.topk(min(3, probs.shape[-1]), dim=-1)
     dec = tokenizer.decode
     return {
         "start": body.start,
@@ -406,7 +459,7 @@ def trace(body: TraceRequest):
             _traces.popitem(last=False)
 
     def top(probs, k=5):
-        p, i = probs.topk(k, dim=-1)
+        p, i = probs.topk(min(k, probs.shape[-1]), dim=-1)
         return [
             [(tokenizer.tokens[a], round(b, 4)) for a, b in zip(ii, pp, strict=True)]
             for ii, pp in zip(i.tolist(), p.tolist(), strict=True)
@@ -443,7 +496,7 @@ def trace(body: TraceRequest):
 
 
 @app.get("/api/trace/{trace_id}/state")
-def state(trace_id: str, layer: int, head: int = 0):
+def state(trace_id: str, layer: int = Query(ge=0), head: int = Query(0, ge=0)):
     with _lock:
         raw = _traces.get(trace_id)
     if raw is None:
@@ -453,6 +506,18 @@ def state(trace_id: str, layer: int, head: int = 0):
     except (KeyError, IndexError) as e:
         raise HTTPException(422, str(e)) from None
     return {"states": arr(S)}
+
+
+@app.get("/api/source/{arch}")
+def model_source(arch: str):
+    """The Python one pass runs, for the Inside page to show beside the numbers it makes."""
+    if arch not in ARCHS:
+        raise HTTPException(404, f"unknown architecture {arch!r}")
+    if arch not in _sources:
+        module = ARCHS[arch]
+        with trainer.private_rng(0):  # the layer classes don't depend on the vocabulary or the weights
+            _sources[arch] = probe.source(module.Model(module.Config(vocab_size=65)))
+    return _sources[arch]
 
 
 @app.post("/api/last-step")
@@ -523,7 +588,8 @@ class GenerateRequest(BaseModel):
 def generate(body: GenerateRequest):
     model, tokenizer = get_model(body.arch, body.source)
     idx = torch.tensor([encode(tokenizer, body.text)], device=device)
-    out = model.generate(idx, body.n, temperature=body.temperature, top_k=min(body.top_k, len(tokenizer.tokens)))
+    with trainer.private_rng(random.randrange(2**62)):  # a fresh draw each time, a run's batches untouched
+        out = model.generate(idx, body.n, temperature=body.temperature, top_k=min(body.top_k, len(tokenizer.tokens)))
     return {"text": tokenizer.decode(out[0].tolist())}
 
 
@@ -540,7 +606,7 @@ def train_start(body: TrainRequest):
         raise HTTPException(404, f"unknown architecture {body.arch!r}")
     tokenizer, train_ids, val_ids = data()
     with _lock:
-        if _run and _run.state in ("starting", "running"):
+        if training_now():
             raise HTTPException(409, f"Already training {_run.arch.Config.arch}: stop it first.")
         _run = trainer.new_run(body.arch, tokenizer, train_ids, val_ids, body.steps, body.lr)
     return _run.snapshot()
@@ -556,8 +622,8 @@ def train_stop(save: bool = False):
 
 
 @app.get("/api/train/status")
-def train_status(since: int = 0):
-    return _run.snapshot(since) if _run else None
+def train_status(since: int = 0, samples_since: int = 0):
+    return _run.snapshot(since, samples_since) if _run else None
 
 
 class ExplainRequest(BaseModel):
@@ -587,12 +653,13 @@ class ArchRequest(BaseModel):
 
 @app.post("/api/export")
 def export_check(body: ArchRequest):
-    """Write out/<arch>.gguf, then let llama.cpp and PyTorch both write greedily after ROMEO:."""
+    """Write out/<arch>.gguf, then let llama.cpp and PyTorch both write greedily after the dataset's prompt."""
     model, tokenizer = get_model(body.arch, "trained")
+    _, train_ids, _ = data()
     gguf_path = f"out/{body.arch}.gguf"
     export(model, tokenizer, gguf_path)
     result = {"path": gguf_path, "bytes": os.path.getsize(gguf_path)}
-    prompt = tokenizer.decode(trainer.prompt_ids(tokenizer))
+    prompt = tokenizer.decode(trainer.prompt_ids(tokenizer, train_ids))
     n = model.config.context - len(prompt)
     idx = torch.tensor([tokenizer.encode(prompt)], device=device)
     result["pytorch"] = tokenizer.decode(model.generate(idx, n, top_k=1)[0].tolist())

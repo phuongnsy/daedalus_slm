@@ -3,11 +3,8 @@
 import { api } from "../api.js";
 import { code, fmt, h, hbars, inkOn, lede, pct, seq, series, show, tiles } from "../viz.js";
 
-let timer = null;
-
 export default {
-  leave() { clearTimeout(timer); timer = null; },
-  async render(main, app) {
+  async render(main, app, signal) {
     const source = app.effectiveSource;
     main.append(h("h1", {}, "Writing"));
     main.append(lede(
@@ -15,7 +12,7 @@ export default {
       ["LanguageModel.generate in daedalus_slm/layers.py: run the model on the last ", app.info.config.context, " letters, take the last position's scores, divide by the temperature, keep the top k, turn them into probabilities with softmax, and draw one. Here with the ", source, " ", app.arch, "."],
     ));
 
-    const prompt = h("textarea", { rows: 2, "aria-label": "Starting text" }, localStorage.getItem("wprompt") || "ROMEO:");
+    const prompt = h("textarea", { rows: 2, "aria-label": "Starting text" }, localStorage.getItem("wprompt") || app.status.prompt);
     const temp = h("input", { type: "range", min: 0.05, max: 2, step: 0.05, value: localStorage.getItem("temp") || 0.8 });
     const topk = h("input", { type: "range", min: 1, max: app.info.config.vocab_size, step: 1, value: localStorage.getItem("topk") || 20 });
     const tOut = h("output", {}, temp.value), kOut = h("output", {}, topk.value);
@@ -36,39 +33,54 @@ export default {
     main.append(h("div", { class: "card" }, h("h2", {}, "The text so far"), h("p", { class: "muted small" }, "Blue-edged tiles are the ones the model wrote. Faded tiles have slid out of the model's view (it sees the last " + app.info.config.context + " letters)."), stick));
     main.append(pipe);
 
-    let text = prompt.value, promptLen = text.length;
-    const drawStick = (fresh, windowStart = Math.max(0, text.length - app.info.config.context)) => {
-      stick.replaceChildren(tiles([...text].map((ch) => ({ ch, id: null })), {
+    // Letters, not JavaScript string units: an emoji is one letter to the model but two units here.
+    const C = app.info.config.context;
+    let text = [...prompt.value], promptLen = text.length;
+    const drawStick = (fresh) => {
+      const windowStart = Math.max(0, text.length - C);
+      stick.replaceChildren(tiles(text.map((ch) => ({ ch, id: null })), {
         small: true, noId: true,
         dim: (k) => k < windowStart,
         fresh: (k) => fresh && k === text.length - 1,
       }));
       stick.querySelectorAll(".tile").forEach((t, k) => { if (k >= promptLen) t.style.borderColor = "var(--accent)"; });
     };
-    const reset = () => { stop(); text = prompt.value; promptLen = text.length; pipe.replaceChildren(); err.textContent = ""; drawStick(false); };
-    const params = () => ({ arch: app.arch, source, temperature: +temp.value, top_k: +topk.value });
+    const reset = () => { stop(); text = [...prompt.value]; promptLen = text.length; pipe.replaceChildren(); err.textContent = ""; drawStick(false); };
+    // The model reads only the last C letters, so only those are sent: the text can grow past what one request may carry.
+    const params = () => ({ arch: app.arch, source, temperature: +temp.value, top_k: +topk.value, text: text.slice(-C).join("") });
 
+    let playing = false, busy = false, timer = null;
     async function step() {
+      if (busy) return false; // one letter at a time: two answers at once would both add a letter
+      busy = true;
       try {
-        const d = await api("/api/generate/step", { ...params(), text });
+        const d = await api("/api/generate/step", params());
         err.textContent = "";
-        text += d.char;
-        drawStick(true, d.window_start);
+        text.push(d.char);
+        drawStick(true);
         pipe.replaceChildren(pipeline(d, +temp.value, +topk.value));
         return true;
-      } catch (e) { err.textContent = e.message; err.className = "error"; stop(); return false; }
+      } catch (e) {
+        if (!signal.aborted) { err.textContent = e.message; err.className = "error"; }
+        stop();
+        return false;
+      } finally { busy = false; }
     }
-    function stop() { clearTimeout(timer); timer = null; playBtn.textContent = "Play"; }
-    const loop = async () => { if (timer === null) return; if (await step()) timer = setTimeout(loop, 650); };
+    function stop() { playing = false; clearTimeout(timer); playBtn.textContent = "Play"; }
+    signal.addEventListener("abort", stop);
+    // Pause can come while a step waits for the server, so check again once it answers.
+    const loop = async () => { if (playing && await step() && playing) timer = setTimeout(loop, 650); };
 
     nextBtn.onclick = () => { stop(); step(); };
-    playBtn.onclick = () => { if (timer !== null) { stop(); return; } playBtn.textContent = "Pause"; timer = 0; loop(); };
+    playBtn.onclick = () => { if (playing) { stop(); return; } playBtn.textContent = "Pause"; playing = true; loop(); };
     fastBtn.onclick = async () => {
       stop(); fastBtn.disabled = true;
       try {
-        const r = await api("/api/generate", { ...params(), text, n: 300 });
-        text = r.text; drawStick(false); pipe.replaceChildren(h("p", { class: "card muted" }, "Wrote 300 letters in one go, the same loop without the pictures. Press Next letter to see the next step."));
-      } catch (e) { err.textContent = e.message; err.className = "error"; }
+        const sent = params();
+        const r = await api("/api/generate", { ...sent, n: 300 });
+        text.push(...[...r.text].slice([...sent.text].length));
+        drawStick(false); pipe.replaceChildren(h("p", { class: "card muted" }, "Wrote 300 letters in one go, the same loop without the pictures. Press Next letter to see the next step."));
+      } catch (e) { if (!signal.aborted) { err.textContent = e.message; err.className = "error"; } }
       fastBtn.disabled = false;
     };
     resetBtn.onclick = reset;

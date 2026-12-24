@@ -10,13 +10,38 @@ Nothing here changes a model's math. The numbers come from the models' own code:
   checks the rebuilt layer gives the module's own output.
 """
 
+import inspect
+import textwrap
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import torch
 import torch.nn.functional as F
 
 from daedalus_slm.archs import ARCHS, mamba2, qwen3moe
+
+ROOT = Path(__file__).parent.parent
+
+
+def source(model):
+    """The code one pass runs: the model's logits() and each layer class's forward().
+
+    blocks has one entry per layer class, and layers[i] is the entry for model.layers[i].
+    """
+
+    def where(fn):
+        lines, start = inspect.getsourcelines(fn)
+        file = Path(inspect.getsourcefile(fn)).resolve().relative_to(ROOT).as_posix()
+        return {"name": fn.__qualname__, "file": file, "line": start, "code": textwrap.dedent("".join(lines))}
+
+    classes = list(dict.fromkeys(type(layer) for layer in model.layers))
+    return {
+        "logits": where(type(model).logits),
+        "blocks": [where(c.forward) for c in classes],
+        "layers": [classes.index(type(layer)) for layer in model.layers],
+    }
+
 
 _local = threading.local()  # calls are recorded only in the thread that asked, never in training
 
@@ -76,8 +101,13 @@ def last_step(model, ids):
     Every model ends with scores = output_weight @ norm(x), so score c is the sum of
     vector[i] * weight[c, i]; tests/test_ui.py checks that against these scores.
     """
-    seen = {}
-    hook = model.norm.register_forward_hook(lambda module, args, out: seen.update(vector=out[0, -1]))
+    seen, me = {}, threading.get_ident()
+
+    def hook(module, args, out):
+        if threading.get_ident() == me and "vector" not in seen:  # not another request's pass
+            seen["vector"] = out[0, -1]
+
+    hook = model.norm.register_forward_hook(hook)
     try:
         logits = model.logits(torch.tensor([ids], device=next(model.parameters()).device))[0, -1]
     finally:
@@ -221,7 +251,7 @@ def layer_steps(parts, x_in, x_out):
 
 @torch.no_grad()
 def trace(model, ids):
-    """Run the model on ids and return what each stage produced, as tensors on the CPU.
+    """Run the model on ids and return what each stage produced, as tensors on the model's device.
 
     The result keeps what the state views need (`_delta`, `_mamba`) under keys starting with _.
     """
@@ -272,6 +302,15 @@ def trace(model, ids):
 
 def states(layer, h):
     """(T, rows, cols) state after each token for a delta-rule or Mamba-2 layer, head h."""
+    heads = (
+        layer["_delta"]["args"][0].shape[2]
+        if "_delta" in layer
+        else layer["_mamba"]["dt"].shape[1]
+        if "_mamba" in layer
+        else 0
+    )
+    if heads and not 0 <= h < heads:
+        raise IndexError(f"head {h} doesn't exist: this layer has {heads}, numbered from 0")
     if "_delta" in layer:
         return delta_states(layer["_delta"], h)
     if "_mamba" in layer:

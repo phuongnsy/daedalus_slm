@@ -151,6 +151,7 @@ input[type="text"], input[type="number"], textarea, select {
 }
 textarea { font-family: var(--mono); width: 100%; resize: vertical; }
 input[type="text"] { font-family: var(--mono); min-width: 260px; }
+textarea.oneline { width: auto; min-width: 260px; flex: 0 1 360px; }
 label.field { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
 label.field output { color: var(--ink); font-family: var(--mono); }
 .error { color: var(--bad); font-weight: 600; }
@@ -217,7 +218,6 @@ button.tile { cursor: pointer; }
 .dice .pin { position: absolute; top: -10px; bottom: -10px; width: 0; border-left: 3px solid var(--ink); }
 .dice .pin::after { content: "▼"; position: absolute; top: -12px; left: -8px; font-size: 13px; }
 .textout { font-family: var(--mono); white-space: pre-wrap; background: var(--paper); border-radius: 6px; padding: 12px; max-height: 340px; overflow: auto; margin: 0; }
-.textout .gen { color: var(--accent); }
 .diff .same { color: var(--good-ink); }
 .diff .differ { background: var(--bad); color: #fff; }
 /* Inside the model: every part of the model, top to bottom, lit in turn as one pass runs. */
@@ -231,6 +231,14 @@ button.tile { cursor: pointer; }
 .floor.group { grid-template-columns: 1fr; gap: 4px; }
 .subs { display: grid; gap: 3px; padding-left: 10px; border-left: 2px solid var(--rule); }
 .sub { grid-template-columns: 168px 1fr 120px; opacity: 0.25; transition: opacity 0.25s; font-size: 12px; } /* 168 = 180 less the .subs indent, so every stripe lines up */
+/* A folded layer is one row, lined up with the other floors: its name, then what leaves it. */
+.floor.group:not(.open) { grid-template-columns: 180px 1fr; gap: 14px; }
+.floor.group:not(.open) .subs { padding-left: 0; border-left: 0; }
+.floor.group:not(.open) .sub:not(:last-child), .floor.group:not(.open) .sub:last-child .sname { display: none; }
+.floor.group:not(.open) .sub:last-child { grid-template-columns: 1fr 120px; }
+.fparts { color: var(--accent); }
+.fparts::after { content: " ▸"; }
+.floor.group.open .fparts::after { content: " ▾"; }
 .sname b { font-size: 13px; }
 .sname code { color: var(--muted); }
 .floor.live { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
@@ -252,16 +260,14 @@ button.tile { cursor: pointer; }
   background: var(--accent); animation: flow 0.35s ease-in forwards;
 }
 @keyframes flow { from { top: -4px; } to { top: 6px; opacity: 0; } }
-@media (max-width: 820px) { .floor, .sub { grid-template-columns: 100px 1fr 70px; gap: 8px; } .sub { grid-template-columns: 88px 1fr 70px; } .floor.group { grid-template-columns: 1fr; } .pipe-down { margin-left: 50px; } }
+@media (max-width: 820px) { .floor, .sub { grid-template-columns: 100px 1fr 70px; gap: 8px; } .sub { grid-template-columns: 88px 1fr 70px; } .floor.group { grid-template-columns: 1fr; } .floor.group:not(.open) { grid-template-columns: 100px 1fr; } .floor.group:not(.open) .sub:last-child { grid-template-columns: 1fr 70px; } .pipe-down { margin-left: 50px; } }
 @media (prefers-reduced-motion: reduce) { .floor, .sub, .fshow, .fguess { transition: none; } .pipe-down.lit::after { animation: none; } }
 .progress { height: 8px; background: var(--paper); border-radius: 4px; overflow: hidden; border: 1px solid var(--rule); }
 .progress div { height: 100%; background: var(--accent); }
 .samples { display: grid; gap: 10px; max-height: 420px; overflow: auto; }
 .samples article { border-left: 3px solid var(--rule); padding-left: 10px; }
 .samples pre { margin: 4px 0 0; font: 13px/1.4 var(--mono); white-space: pre-wrap; }
-.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; font-size: 13px; }
-.kv dt { font-family: var(--mono); }
-.kv dd { margin: 0; color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 details.more { scroll-margin-top: 80px; }
 details.more summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 table.nums { border-collapse: collapse; font: 12px var(--mono); }
@@ -345,3 +351,18 @@ table.sum .total td { border-top: 1px solid var(--ink); font-weight: 600; }
 .fshow.seq { clip-path: inset(0 0 100% 0); transition: none; }
 .lit > .fshow.seq { clip-path: inset(0); }
 .reads { display: flex; gap: 8px; align-items: center; }
+
+/* The Inside page: the tower and, beside it, the code it runs. */
+.trip { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, 38%); gap: 18px; align-items: start; }
+.trip > .code { position: sticky; top: 10px; }
+.code pre { font: 12px/1.55 var(--mono); margin: 4px 0 14px; padding: 8px 0; border: 1px solid var(--rule); border-radius: 6px; overflow-x: auto; }
+/* Long lines wrap under the code, not under the line number: a panel this narrow shouldn't scroll sideways. */
+.code .ln { display: block; padding: 0 10px 0 5ch; text-indent: -5ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+.code .ln::before { content: attr(data-n); display: inline-block; width: 3.5ch; margin-right: 1.5ch; text-align: right; text-indent: 0; color: var(--muted); }
+.code .ln.on { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 3px 0 var(--accent); }
+.code mark { background: var(--accent); color: var(--accent-ink); border-radius: 3px; padding: 0 2px; }
+.codehead { font-size: 13px; }
+@media (max-width: 1100px) {
+  .trip { grid-template-columns: 1fr; }
+  .trip > .code { position: static; }
+}

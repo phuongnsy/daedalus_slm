@@ -5,20 +5,18 @@ import { datasetMap } from "../dataset.js";
 import { code, fmt, h, hbars, inkOn, lede, lineChart, pct, seq, series, show, stepper, tiles } from "../viz.js";
 
 const asTiles = (text) => [...text].map((ch) => ({ ch, id: null }));
-let timer = null;
+const RUNNING = ["starting", "running", "saving"];
 
 export default {
-  leave() { clearTimeout(timer); },
   async render(main, app) {
     main.append(h("h1", {}, "Training"));
     main.append(lede(
       "Show the model a bit of the dataset, let it guess each next letter, measure how surprised it was by the right answers, and turn all its knobs a tiny bit so it would be less surprised. Then do it again, thousands of times.",
       ["The loop in scripts/train.py: a batch of 32 random chunks of 128 letters, the cross-entropy loss, backpropagation, then one AdamW step. A run here is the same loop: with the same steps and learning rate it saves the same weights as ", code("pixi run train"), "."],
     ));
-    const tabs = h("div", { class: "row", role: "tablist", style: { marginBottom: "14px" } });
+    const tabs = h("div", { class: "row", role: "group", "aria-label": "Show", style: { marginBottom: "14px" } });
     const body = h("div");
     const show_ = (which) => {
-      clearTimeout(timer);
       tabs.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tab === which)));
       body.replaceChildren();
       (which === "one" ? oneStep : realRun)(body, app);
@@ -28,7 +26,7 @@ export default {
       h("button", { class: "chip", type: "button", "data-tab": "run", onclick: () => show_("run") }, "Train for real"),
     );
     main.append(tabs, body);
-    show_(app.status.training && app.status.training.state === "running" ? "run" : "one");
+    show_(app.status.training && RUNNING.includes(app.status.training.state) ? "run" : "one");
   },
 };
 
@@ -79,7 +77,7 @@ function stepView(d) {
     { name: "The model guesses", render: () => h("div", { class: "card" },
       h("h2", {}, "The model guesses every next letter at once"),
       h("p", { class: "eli5" }, "For each letter it reads, the model says what it thinks comes next. Green tick: its top guess was right."),
-      h("p", { class: "real" }, "One forward pass gives scores for all 65 characters at every position. The middle row is the top guess; its color is how much probability the model gave the right answer."),
+      h("p", { class: "real" }, `One forward pass gives scores for all ${d.vocab} characters at every position. The middle row is the top guess; its color is how much probability the model gave the right answer.`),
       h("div", { class: "row" }, h("span", { class: "small muted", style: { width: "60px" } }, "reads"), tiles(inp, { small: true, noId: true })),
       h("div", { class: "row" }, h("span", { class: "small muted", style: { width: "60px" } }, "guess"), tiles(guess, { small: true, noId: true, mark: (k) => (right(k) ? "good" : "bad"), color: (k) => [seq(d.p_target[k]), inkOn(d.p_target[k])], tip: (k) => `after "${show(d.input[k])}":\n${d.top[k].map(([c, p]) => `"${show(c)}" ${pct(p)}`).join("\n")}\nright answer "${show(d.target[k])}" got ${pct(d.p_target[k])}` })),
       h("div", { class: "row" }, h("span", { class: "small muted", style: { width: "60px" } }, "answer"), tiles(tgt, { small: true, noId: true })),
@@ -125,6 +123,12 @@ function stepView(d) {
   return stepper(steps);
 }
 
+// At most about 600 points: a 100,000-step run would otherwise redraw 100,000 points every poll.
+const thin = (xs, most = 600) => {
+  const k = Math.ceil(xs.length / most);
+  return k <= 1 ? xs : xs.filter((_, i) => i % k === 0 || i === xs.length - 1);
+};
+
 // ---- a real run ----------------------------------------------------------------------------
 function realRun(body, app) {
   const info = app.info;
@@ -133,7 +137,7 @@ function realRun(body, app) {
   const start = h("button", { class: "btn", type: "button" }, `Train ${info.name}`);
   const stop = h("button", { class: "btn ghost", type: "button" }, "Stop and throw away");
   const stopSave = h("button", { class: "btn ghost", type: "button" }, "Stop and save");
-  const warn = h("p", { class: "muted small" }, info.trained ? `Replaces out/${info.name}.pt when it finishes. The current one was saved ${new Date(info.trained_at * 1000).toLocaleString()}.` : `Saves out/${info.name}.pt when it finishes.`);
+  const warn = h("p", { class: "muted small" }, info.trained_at ? `Replaces out/${info.name}.pt when it finishes. The current one was saved ${new Date(info.trained_at * 1000).toLocaleString()}.` : `Saves out/${info.name}.pt when it finishes.`);
   const live = h("div");
   body.append(h("div", { class: "card" },
     h("div", { class: "row" },
@@ -143,28 +147,45 @@ function realRun(body, app) {
     warn,
   ), live);
 
-  let losses = [], run = null;
-  const poll = async () => {
-    run = await api(`/api/train/status?since=${losses.length}`);
-    if (run) losses = losses.concat(run.losses);
+  let losses = [], samples = [], run = null, timer = null, loop = 0;
+  // One polling loop at a time: poll() starts a new one and ends any other, even one waiting for
+  // the server. A loop also ends when its tab or page is gone (live is no longer on the page).
+  const poll = async (me = ++loop) => {
+    clearTimeout(timer);
+    try {
+      run = await api(`/api/train/status?since=${losses.length}&samples_since=${samples.length}`);
+    } catch (e) {
+      if (live.isConnected) live.prepend(h("p", { class: "error" }, e.message));
+      return;
+    }
+    if (me !== loop || !live.isConnected) return;
+    // A run started in another tab: it has fewer steps than this tab has seen, so start over with it.
+    if (run && run.count < losses.length) { losses = []; samples = []; poll(); return; }
+    if (run) { losses = losses.concat(run.losses); samples = samples.concat(run.samples); }
     draw();
-    if (run && ["starting", "running"].includes(run.state)) timer = setTimeout(poll, 700);
+    if (run && RUNNING.includes(run.state)) timer = setTimeout(() => poll(me), 700);
     else if (run && run.saved) app.refresh();
   };
   start.onclick = async () => {
-    if (info.trained && !confirm(`Replace out/${info.name}.pt with the new run when it finishes?`)) return;
+    const now = app.info; // read now: a run may have saved a checkpoint since this tab was drawn
+    if ((now.trained || now.stale) && !confirm(`Replace out/${info.name}.pt with the new run when it finishes?`)) return;
     localStorage.setItem("steps", steps.value);
     try {
       await api("/api/train/start", { arch: info.name, steps: +steps.value, lr: +lr.value });
-      losses = [];
+      losses = []; samples = [];
       poll();
     } catch (e) { live.prepend(h("p", { class: "error" }, e.message)); }
   };
-  stop.onclick = async () => { await api("/api/train/stop?save=false", {}); clearTimeout(timer); poll(); };
-  stopSave.onclick = async () => { await api("/api/train/stop?save=true", {}); clearTimeout(timer); poll(); };
+  const stopWith = (save) => async () => {
+    try { await api(`/api/train/stop?save=${save}`, {}); } catch (e) { live.prepend(h("p", { class: "error" }, e.message)); }
+    poll();
+  };
+  stop.onclick = stopWith(false);
+  stopSave.onclick = stopWith(true);
 
+  let samplesCard = null, samplesShown = -1;
   function draw() {
-    const running = run && ["starting", "running"].includes(run.state);
+    const running = run && RUNNING.includes(run.state);
     start.disabled = running; stop.disabled = !running; stopSave.disabled = !running;
     if (!run) { live.replaceChildren(h("div", { class: "card empty" }, h("p", {}, "Nothing has trained yet in this session. Press Train; on a GPU, 1,500 steps take a minute or two."))); return; }
     const last = losses[losses.length - 1];
@@ -173,7 +194,7 @@ function realRun(body, app) {
     const eta = running && rate > 0 ? ` · about ${Math.ceil((run.steps - done) / rate)} s left` : "";
     const V = info.config.vocab_size;
     const status = {
-      starting: "Starting…", running: `Training ${run.arch}: step ${done.toLocaleString()} of ${run.steps.toLocaleString()}${eta}`,
+      starting: "Starting…", saving: `Saving out/${run.arch}.pt…`, running: `Training ${run.arch}: step ${done.toLocaleString()} of ${run.steps.toLocaleString()}${eta}`,
       done: `Done: ${run.arch} trained for ${run.steps.toLocaleString()} steps in ${Math.round(run.elapsed)} s${run.saved ? `, saved to ${run.saved}` : ""}.`,
       stopped: `Stopped at step ${done.toLocaleString()}${run.saved ? `, saved to ${run.saved}` : ", not saved"}.`,
       failed: `Failed: ${run.error}`,
@@ -190,7 +211,7 @@ function realRun(body, app) {
         h("p", { class: "muted" }, `Train loss is measured on each batch as it trains; test loss on the 10% it never trains on, every 250 steps. When test loss stops falling but train loss keeps going, the model has started memorizing. The dashed line is pure guessing (ln ${V} = ${Math.log(V).toFixed(2)}).`),
         h("div", { style: { overflowX: "auto" } }, lineChart({
           series: [
-            { name: "train", points: losses.map((x) => [x.step, x.loss]), faint: true },
+            { name: "train", points: thin(losses).map((x) => [x.step, x.loss]), faint: true },
             { name: "test", points: vals.map((x) => [x.step, x.val]), dots: true },
           ],
           refs: [{ y: Math.log(V), label: "guessing" }],
@@ -211,12 +232,16 @@ function realRun(body, app) {
         ),
       ));
     }
-    if (run.samples.length) {
-      kids.push(h("div", { class: "card" },
-        h("h2", {}, "What it writes, as it learns"),
-        h("p", { class: "muted" }, "Every 250 steps the model writes 200 characters after ROMEO:. Newest first: gibberish, then words, then something like a play."),
-        h("div", { class: "samples" }, [...run.samples].reverse().map((sm) => h("article", {}, h("b", { class: "small" }, `step ${sm.step.toLocaleString()}`), h("pre", {}, sm.text)))),
-      ));
+    if (samples.length) {
+      if (samplesShown !== samples.length) { // rebuilt only when a new sample arrives, not on every poll
+        samplesShown = samples.length;
+        samplesCard = h("div", { class: "card" },
+          h("h2", {}, "What it writes, as it learns"),
+          h("p", { class: "muted" }, ["Every 250 steps the model writes 200 characters after ", code(run.prompt), ", the start of the dataset. Newest first: gibberish, then words, then something like the dataset."]),
+          h("div", { class: "samples" }, [...samples].reverse().map((sm) => h("article", {}, h("b", { class: "small" }, `step ${sm.step.toLocaleString()}`), h("pre", {}, sm.text)))),
+        );
+      }
+      kids.push(samplesCard);
     }
     live.replaceChildren(...kids);
   }

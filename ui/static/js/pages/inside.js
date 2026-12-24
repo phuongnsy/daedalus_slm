@@ -19,8 +19,8 @@ const KINDS = {
     "Qwen3.5's full-attention layer: the query projection also makes a gate, and the output is multiplied by sigmoid(gate). RoPE rotates only the first 8 of each head's 32 numbers.",
   ],
   experts: [
-    "Attention first. Then, instead of one helper network, there are 8 specialists, and a receptionist sends each letter to its best 2.",
-    "The router scores the 8 experts with a softmax; the top 2 run, mixed by their renormalized scores. Each letter uses a quarter of the feed-forward weights. A balance loss in training keeps the router from sending everything to a favourite.",
+    "Attention first. Then, instead of one helper network, there are 8 specialists, and a receptionist picks each letter's best 2. Only their answers count.",
+    "The router scores the 8 experts with a softmax; the top 2 outputs are mixed by their renormalized scores and the rest get weight 0, so each letter's answer comes from a quarter of the feed-forward weights. (This code runs every expert and multiplies the others by 0, which is simpler at this size and gives the same result.) A balance loss in training keeps the router from sending everything to a favourite.",
   ],
   mamba: [
     "No looking back at all. The layer carries a notebook of fixed size; each letter writes into it, and older writing slowly fades. The notebook never grows, however long the text.",
@@ -40,9 +40,11 @@ function kindOf(kind) {
   return "attention";
 }
 
-// Words cut short, so the right next letter is easy to see. On the first, all eight trained models
-// start with a wrong guess and end on the right one.
-const EXAMPLES = ["I will not spea", "Give me thy han", "God save the k"];
+// Words cut short, so the right next letter is easy to see. On the first, all eight models trained
+// on Tiny Shakespeare start with a wrong guess and end on the right one.
+const SHAKESPEARE = ["I will not spea", "Give me thy han", "God save the k"];
+// For another dataset: its own first line, cut short by one letter.
+const examples = (status) => status.dataset === "input.txt" ? SHAKESPEARE : [[...status.prompt].slice(0, -1).join("") || status.prompt];
 
 // Measured: llama with dim changed and ffn_dim = 3 × dim, 1,500 steps on Tiny Shakespeare.
 const WIDTHS = [[8, 4_440, 2.49], [16, 15_536, 2.11], [32, 57_696, 1.9], [64, 221_888, 1.68], [128, 869_760, 1.58], [256, 3_443_456, 1.54]];
@@ -51,7 +53,7 @@ const WIDTHS = [[8, 4_440, 2.49], [16, 15_536, 2.11], [32, 57_696, 1.9], [64, 22
 // does for a five-year-old and for real. c is the model's config.
 const NORM = ["Norm", "evens out the sizes", "Turns the numbers to a steady volume, so none gets so loud it drowns out the rest, or so quiet it's lost. What they say stays the same."];
 const FFN = ["Feed-forward", "works on this letter alone", "Each letter thinks on its own, without looking at the others. Its numbers are spread out wider, squashed, and folded back. Most of what the model knows about spelling and words is kept in these weights."];
-const NOTEBOOK = ["Notebook", "writes, fades, reads", "Instead of looking back at every letter, the layer keeps a notebook of fixed size. Each letter writes into it, older writing slowly fades, and each letter reads back what it needs. Its rows fill in one at a time, because each letter writes after the one before."];
+const NOTEBOOK = ["Notebook", "writes, fades, reads", "Instead of looking back at every letter, the layer keeps a notebook of fixed size. Each letter writes into it, older writing slowly fades, and each letter reads back what it needs. Its rows fill in one at a time, because each letter writes after the one before. (The code works out all the rows at once, in chunks, with the same result.)"];
 const SEQUENTIAL = new Set(["Mixer", "TimeMix", "GatedDeltaNet"]); // written letter by letter
 const LOOKS_BACK = new Set(["Attention", "GatedAttention"]);
 const PARTS = {
@@ -62,8 +64,8 @@ const PARTS = {
   GatedAttention: ["Attention", "looks back, with a dimmer", "Attention, and then a dimmer switch on each number it hands on, which the layer learns to turn up or down.", () => "Attention whose output is multiplied by sigmoid(gate)."],
   SwiGLU: [...FFN, (c) => `Widen ${c.dim} numbers to ${c.ffn_dim}, let one half gate the other, then narrow back to ${c.dim}.`],
   ChannelMix: [...FFN, (c) => `Widen ${c.dim} numbers to ${c.ffn_dim}, square the positive ones, then narrow back to ${c.dim}.`],
-  MoE: ["Experts", "asks its best specialists", "Like feed-forward, but split among specialists. A receptionist picks the best ones for this letter, and only they work on it.",
-    (c) => `A router scores ${c.n_experts} small feed-forwards; the top ${c.n_active} run and their outputs are mixed by the router's scores.`],
+  MoE: ["Experts", "asks its best specialists", "Like feed-forward, but split among specialists. A receptionist picks the best ones for this letter, and only their answers count.",
+    (c) => `A router scores ${c.n_experts} small feed-forwards; the top ${c.n_active} outputs are mixed by the router's scores and the rest get weight 0.`],
   Mixer: [...NOTEBOOK, () => "Mamba-2: the state is decayed by exp(dt·A) and written with dt·x·Bᵀ at each letter, then read with C."],
   TimeMix: [...NOTEBOOK, () => "RWKV-7: the state is decayed and corrected with the delta rule at each letter, then read with r."],
   GatedDeltaNet: [NOTEBOOK[0], "rubs out, then writes", `${NOTEBOOK[2]} Before writing, it rubs out what was filed under the same key.`, () => "Gated DeltaNet: the state decays by a learned gate and is updated by the delta rule."],
@@ -79,39 +81,44 @@ const posLabel = (tokens, i) => `"${show(tokens[i].ch)}" (letter ${i + 1})`;
 
 export default {
   async render(main, app) {
-    const info = app.info, source = app.effectiveSource;
+    const info = app.info, source = app.effectiveSource, EXAMPLES = examples(app.status);
     main.append(h("h1", {}, `Inside ${info.name}`));
     main.append(lede(
       "Let's watch the model make one guess, in slow motion. Your letters go in, pass through a row of helpers called layers, and a guess for the next letter comes out. Each helper works on the guess a little more.",
       [`These are the real numbers from one run of the ${source} ${info.name}, not a drawing. Press Next to go one step at a time.`],
     ));
 
-    const input = h("input", { type: "text", value: localStorage.getItem("inside") || EXAMPLES[0], "aria-label": "Text to run through the model", maxlength: 128 });
+    // A textarea, since a line break is a letter too. Enter runs the model; Shift+Enter starts a new line.
+    const input = h("textarea", { rows: 1, class: "oneline", "aria-label": "Text to run through the model (Enter runs it, Shift+Enter adds a line break)", maxlength: info.config.context });
+    input.value = localStorage.getItem("inside") || EXAMPLES[0];
     const go = h("button", { class: "btn", type: "button" }, "Run the model");
     const body = h("div");
     const doc = h("details", { class: "more" }, h("summary", {}, `For later: what makes ${info.name} different from the others`), h("pre", { class: "textout", style: { marginTop: "8px" } }, info.doc));
-    main.append(h("div", { class: "card" }, h("div", { class: "row" }, input, go, h("span", { class: "muted small" }, "Type your own (up to 128 characters), or try:"),
+    main.append(h("div", { class: "card" }, h("div", { class: "row" }, input, go, h("span", { class: "muted small" }, `Type your own (up to ${info.config.context} letters; Shift+Enter for a new line), or try:`),
       EXAMPLES.map((text) => h("button", { class: "chip", type: "button", onclick: () => { input.value = text; run(); } }, text))), h("div", { style: { marginTop: "10px" } }, doc)));
     main.append(body);
 
+    const code = api(`/api/source/${info.name}`); // the same for every run on this page
+    let latest = 0;
     const run = async () => {
       if (input.value !== EXAMPLES[0]) localStorage.setItem("inside", input.value);
       else localStorage.removeItem("inside");
+      const me = ++latest; // a slower answer to an earlier run must not replace a newer one
       go.disabled = true;
       try {
-        const t = await api("/api/trace", { arch: info.name, source, text: input.value });
-        body.replaceChildren(view(t, info, source));
+        const [t, src] = await Promise.all([api("/api/trace", { arch: info.name, source, text: input.value }), code]);
+        if (me === latest) body.replaceChildren(view(t, info, source, src));
       } catch (e) {
-        body.replaceChildren(h("p", { class: "error" }, e.message));
-      } finally { go.disabled = false; }
+        if (me === latest) body.replaceChildren(h("p", { class: "error" }, e.message));
+      } finally { if (me === latest) go.disabled = false; }
     };
     go.onclick = run;
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); run(); } });
     await run();
   },
 };
 
-function view(t, info, source) {
+function view(t, info, source, src) {
   const T = t.tokens.length, emb = arr(t.embedding), dim = emb.shape[1], V = t.vocab.length;
   const ch = show(t.tokens[T - 1].ch);
   // Every letter's numbers as they leave a part: one row per letter, all at once.
@@ -120,7 +127,7 @@ function view(t, info, source) {
   const numbers = (v, what = "number") => block(v, T, (r, k, x) => `${letter(r)}, ${what} ${k + 1}: ${fmt(x)}`, H);
   const logits = arr(t.logits);
   const parts = [
-    { name: "Letters", sub: `${T} going in`, show: () => tiles(t.tokens.slice(-16), { small: true, noId: true }), render: () => lettersStep(t) },
+    { name: "Letters", sub: T > 16 ? `${T} going in, last 16 shown` : `${T} going in`, show: () => tiles(t.tokens.slice(-16), { small: true, noId: true }), render: () => lettersStep(t) },
     { name: "Numbers", sub: `${dim} per letter`, show: () => numbers(emb.v), render: () => vectorStep(t, emb, info) },
     ...t.layers.map((layer, i) => ({ name: `Layer ${i + 1}`, sub: SHORT[kindOf(layer.kind)], steps: layer.steps, attention: layer.attention && arr(layer.attention), guess: layer.lens[T - 1][0], render: () => layerStep(t, layer, i, info, source) })),
     { name: "Answer", sub: `${V} scores, the biggest wins`, show: () => block(logits.v, T, (r, k, x) => `after ${letter(r)}: score for "${show(t.vocab[k])}" ${fmt(x)}`, H), guess: t.top[T - 1][0], render: () => scoresStep(t) },
@@ -128,16 +135,26 @@ function view(t, info, source) {
   let sp;
   const guessOf = (g) => h("div", { class: "fguess" }, g ? [h("b", {}, show(g[0])), ` ${pct(g[1])}`, h("span", { class: "pbar", style: { width: `${g[1] * 100}%` } })] : null);
   // What the part under the pointer, or the part running now, does.
-  const caption = h("p", { class: "caption", "aria-live": "polite" });
+  // Not a live region: during play it changes every few hundred milliseconds. The parts key below says the same once.
+  const caption = h("p", { class: "caption" });
+  const panel = codePanel(src, t.layers.map((l) => l.steps));
   const explain = (st) => {
     if (!st) { caption.replaceChildren(h("span", { class: "muted" }, "Point at a row to see what that part does.")); return; }
     const [label, , eli5] = PARTS[st.kind] || [st.kind, "", ""];
     caption.replaceChildren(h("span", {}, h("b", {}, label), st.kind === "add" || st.kind === "math" ? "" : [" ", h("code", {}, st.name)], `: ${eli5}`));
   };
   explain(null);
+  // A layer floor shows one row, what leaves the layer, until it opens: while it runs, or when its
+  // name is clicked. With every part of every layer open, the tower is several screens tall.
+  const setOpen = (f, open) => {
+    if (!f.classList.contains("group")) return;
+    f.classList.toggle("open", open);
+    f.querySelector(".fname").setAttribute("aria-expanded", String(open));
+  };
   const floors = parts.map((part, i) => {
-    const name = h("button", { type: "button", class: "fname" }, h("b", {}, part.name), h("span", { class: "muted" }, part.sub));
-    if (!part.steps) return h("div", { class: "floor", onclick: () => sp.go(i) }, name, h("div", { class: "fshow" }, part.show()), guessOf(part.guess));
+    const name = h("button", { type: "button", class: "fname", "aria-expanded": part.steps ? "false" : undefined, onclick: part.steps ? (e) => setOpen(e.currentTarget.closest(".floor"), e.currentTarget.getAttribute("aria-expanded") !== "true") : undefined },
+      h("b", {}, part.name), h("span", { class: "muted" }, part.sub), part.steps ? h("span", { class: "fparts" }, `${part.steps.length} parts`) : null);
+    if (!part.steps) return h("div", { class: "floor", onclick: () => sp.go(i), onmouseenter: () => panel.point(i) }, name, h("div", { class: "fshow" }, part.show()), guessOf(part.guess));
     // A layer: each of its parts as it ran, ending on the running total that leaves the layer.
     return h("div", { class: "floor group", onclick: () => sp.go(i) }, name, h("div", { class: "subs" }, part.steps.map((st, k) => {
       const [label, what] = PARTS[st.kind] || [st.kind, ""];
@@ -147,9 +164,9 @@ function view(t, info, source) {
       const side = last ? guessOf(part.guess)
         : LOOKS_BACK.has(st.kind) && part.attention ? h("div", { class: "reads" }, readsWhom(part.attention, T, letter, H), h("span", { class: "muted" }, weights))
         : h("span", { class: "muted" }, weights);
-      return Object.assign(h("div", { class: "sub", onmouseenter: () => explain(st), onmouseleave: () => explain(null) },
+      return Object.assign(h("div", { class: "sub", onmouseenter: () => { explain(st); panel.point(i, k); }, onmouseleave: () => explain(null) },
         h("span", { class: "sname", title: what }, h("b", {}, label), " ", st.kind === "add" || st.kind === "math" ? h("span", { class: "muted" }, what) : h("code", {}, st.name)),
-        shown, side), { step: st, seqn });
+        shown, side), { step: st, seqn, k });
     })));
   });
   const pipes = floors.slice(1).map(() => h("div", { class: "pipe-down", "aria-hidden": "true" }));
@@ -164,15 +181,20 @@ function view(t, info, source) {
   const play = () => {
     clearTimeout(timer);
     all.forEach((el) => el.classList.remove("lit", "live"));
+    floors.forEach((f) => setOpen(f, false));
     tower.querySelectorAll(".fshow.seq").forEach((el) => { el.style.clipPath = ""; });
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) { all.forEach((el) => el.classList.add("lit")); return; }
     let k = 0;
+    // A tower no longer on the page (another run, or another page) stops its animation.
     const tick = () => {
+      if (!tower.isConnected) return;
       if (k === beats.length) { floors.at(-1).classList.remove("live"); explain(null); return; }
       const [el, fi] = beats[k++], f = floors[fi];
       explain(el.step);
+      panel.point(fi, el.k);
       if (!f.classList.contains("lit")) {
         floors[fi - 1]?.classList.remove("live");
+        floors.forEach((x) => setOpen(x, x === f)); // only the running layer is open
         pipes[fi - 1]?.classList.add("lit");
         f.classList.add("lit", "live");
       }
@@ -182,6 +204,7 @@ function view(t, info, source) {
     };
     // A notebook: show its rows one letter at a time, the order the notebook is written in.
     const write = (el, r) => {
+      if (!tower.isConnected) return;
       const box = el.querySelector(".fshow");
       if (r === T) { box.style.clipPath = ""; timer = setTimeout(tick, 250); return; }
       box.style.clipPath = `inset(0 0 ${100 - ((r + 1) / T) * 100}% 0)`;
@@ -190,13 +213,77 @@ function view(t, info, source) {
     };
     tick();
   };
-  play();
+  requestAnimationFrame(play); // once the tower is on the page
   return h("div", {}, h("div", { class: "card" },
     h("h2", {}, "The whole trip"),
     h("div", { class: "row" },
-      h("p", { style: { margin: 0, flex: "1 1 420px" } }, "What letter comes after ", h("b", {}, `"${t.tokens.map((x) => show(x.ch)).join("")}"`), `? Watch the guess go through the whole model, top to bottom. All ${T} letters go through together: each block has one row per letter, first letter at the top, and one column per number. The outlined bottom row is the last letter, "${ch}", and the guess is made from it; in the last block every letter gets ${V} scores for the letter after it. Inside each layer, every row is one part of its code, in the order it ran, and "+ Add back" adds that part's result to the running total that goes on to the next part. On the right is the best guess so far. Click a part to open it below.`),
+      h("p", { style: { margin: 0, flex: "1 1 420px" } }, "What comes after ", h("b", {}, `"${t.tokens.map((x) => show(x.ch)).join("")}"`), `? All ${T} letters go through together, top to bottom. Each block has a row per letter and a column per number; the outlined bottom row is the last letter, "${ch}", which the guess is made from. Each layer opens while it runs, with its parts in the order they run, the best guess so far on the right, and the code beside the tower. Click a layer's name to open it, or any floor to study it below.`),
       h("button", { class: "btn ghost", type: "button", onclick: play }, "▶ Play again")),
-    tower, caption, partsKey(t, info)), sp);
+    h("div", { class: "trip" }, h("div", {}, tower, caption), panel.el), partsKey(t, info)), sp);
+}
+
+// The code one pass runs, beside the tower: Model.logits, and the forward() of the layer showing.
+// point(floor, k) marks the line that runs for a floor of the tower, or for part k of a layer
+// floor. A part's line is the one calling self.<name>(; its add back is the first line from
+// there with a "+" (tests/test_ui.py checks every part has such a line).
+function codePanel(src, layerSteps) {
+  const L = layerSteps.length;
+  const fn = (s) => {
+    const lines = s.code.replace(/\n$/, "").split("\n");
+    const rows = lines.map((text, j) => h("span", { class: "ln", "data-n": s.line + j }, text || " "));
+    const pre = h("pre", { "aria-label": `${s.name} in ${s.file}` }, rows);
+    const head = h("div", { class: "codehead" }, h("code", {}, s.name), h("span", { class: "muted" }, ` ${s.file}:${s.line}`));
+    let on = -1;
+    // Mark line j, and in it the first match of token: the call or the + that runs now.
+    const mark = (j, token) => {
+      if (on >= 0) rows[on].replaceChildren(lines[on] || " "), rows[on].classList.remove("on");
+      on = j;
+      if (j < 0) return;
+      const text = lines[j], m = token ? text.match(token) : null;
+      rows[j].replaceChildren(...(m ? [text.slice(0, m.index), h("mark", {}, m[0]), text.slice(m.index + m[0].length)] : [text]));
+      rows[j].classList.add("on");
+    };
+    return { lines, mark, el: h("div", {}, head, pre) };
+  };
+  const find = (lines, test, from = 0) => { const j = lines.findIndex((l, n) => n >= from && test(l)); return j; };
+
+  const top = fn(src.logits);
+  const blocks = src.blocks.map(fn);
+  // Each layer's parts, as [line, token] in its forward().
+  const partLines = layerSteps.map((steps, i) => {
+    const { lines } = blocks[src.layers[i]];
+    let prev = 0;
+    return steps.map((st) => {
+      if (st.kind === "add") return [Math.max(prev, find(lines, (l) => l.includes(" + "), prev)), /\w+ \+/];
+      if (st.kind === "math") return [prev, /F\.\w+/]; // gpt2's F.gelu: a function with no weights, on the line of the parts around it
+      const j = find(lines, (l) => l.includes(`self.${st.name}(`));
+      if (j >= 0) prev = j;
+      return [prev, new RegExp(`self\\.${st.name}\\b`)];
+    });
+  });
+  // The floors of the tower in Model.logits: letters, numbers, each layer, the answer.
+  const ret = top.lines.findLastIndex((l) => l.includes("return"));
+  const floorLine = (f) => f === 0 ? [0, /idx/] : f === 1 ? [find(top.lines, (l) => l.includes("self.embed(")), /self\.embed/]
+    : f <= L + 1 ? [find(top.lines, (l) => /\blayer\(/.test(l)), /layer\(/] : [ret, null];
+
+  const blockBox = h("div");
+  let shown = -1;
+  const showBlock = (i) => {
+    const b = src.layers[i];
+    if (b !== shown) { shown = b; blockBox.replaceChildren(blocks[b].el); }
+    blockBox.firstChild.querySelector(".codehead .muted").textContent = ` ${src.blocks[b].file}:${src.blocks[b].line}, layer ${i + 1} of ${L}`;
+  };
+  showBlock(0);
+  const point = (f, k) => {
+    top.mark(...floorLine(f));
+    const layer = f - 2;
+    if (layer < 0 || layer >= L) { blocks[shown].mark(-1); return; }
+    showBlock(layer);
+    blocks[shown].mark(...(k === undefined ? [-1] : partLines[layer][k]));
+  };
+  const el = h("aside", { class: "code", "aria-label": "The code that runs" },
+    h("p", { class: "muted small" }, "The model's own Python. The marked line is the one running now."), top.el, blockBox);
+  return { el, point };
 }
 
 // Who reads whom in an attention part, averaged over its heads: row = the letter reading,
@@ -293,10 +380,11 @@ function layerStep(t, layer, i, info, source) {
   ));
 
   const maxChange = Math.max(...layer.change);
-  root.append(more(
+  const state = layer.has_state ? stateCard(t, i, info, kind) : null;
+  const fold = more(
     h("div", { class: "card" }, h("h3", {}, `The maths: ${layer.kind}`), h("p", { class: "small" }, real)),
     ...extra,
-    layer.has_state ? stateCard(t, i, info, kind) : null,
+    state && state.card,
     h("div", { class: "split" },
       h("div", { class: "card" },
         h("h3", {}, "How much this layer changed each letter"),
@@ -310,7 +398,10 @@ function layerStep(t, layer, i, info, source) {
       ),
     ),
     lensCard(t, layer, `If the model stopped after layer ${i + 1}, every letter would guess…`),
-  ));
+  );
+  root.append(fold);
+  // The notebook is megabytes of numbers: fetched only once someone opens the fold it sits in.
+  if (state) { if (fold.open) state.load(); else fold.addEventListener("toggle", () => fold.open && state.load()); }
   return root;
 }
 
@@ -363,9 +454,9 @@ function expertsCard(t, ex, chosen) {
   const use = Array.from({ length: E }, (_, e) => chosen.filter((c) => c.includes(e)).length);
   return h("div", { class: "card" },
     h("h3", {}, "Which specialists each letter goes to"),
-    h("p", { class: "muted small" }, `Row = letter, column = expert. Color is the router's score; the outlined cells are the ${chosen[0].length} experts that actually run for that letter. The others are skipped.`),
+    h("p", { class: "muted small" }, `Row = letter, column = expert. Color is the router's score; the outlined cells are the ${chosen[0].length} experts whose answers count for that letter. The others get weight 0.`),
     h("div", { class: "split" },
-      heatmap({ rows: T, cols: E, v: ex.v, scale: "seq", max: 1, cell: [34, Math.max(10, Math.min(24, Math.floor(360 / T)))], label: "router scores", what: "router score", rowLabels: tokens.map((x) => x.ch), colLabels: Array.from({ length: E }, (_, e) => String(e + 1)), mark: isChosen, tip: (r, c, v) => `${posLabel(tokens, r)} → expert ${c + 1}: score ${pct(v)}${isChosen(r, c) ? " (runs)" : " (skipped)"}` }),
+      heatmap({ rows: T, cols: E, v: ex.v, scale: "seq", max: 1, cell: [34, Math.max(10, Math.min(24, Math.floor(360 / T)))], label: "router scores", what: "router score", rowLabels: tokens.map((x) => x.ch), colLabels: Array.from({ length: E }, (_, e) => String(e + 1)), mark: isChosen, tip: (r, c, v) => `${posLabel(tokens, r)} → expert ${c + 1}: score ${pct(v)}${isChosen(r, c) ? " (counts)" : " (weight 0)"}` }),
       h("div", {}, h("p", { class: "small" }, "Letters sent to each expert in this text:"), hbars(use.map((u, e) => ({ label: `#${e + 1}`, value: u, text: String(u), color: series(0) })), { width: 300, labelW: 36 })),
     ),
   );
@@ -410,6 +501,7 @@ function stateCard(t, i, info, kind) {
   const H = kind === "mamba" ? info.config.inner_dim / info.config.head_dim : (info.name === "qwen35" ? info.config.v_heads : info.config.dim / info.config.head_size);
   let head = 0, pos = T - 1, states = null;
   const area = h("div", {}, h("p", { class: "muted" }, "Loading the notebook…"));
+  let loaded = -1;
   const slider = h("input", { type: "range", min: 0, max: T - 1, value: pos, "aria-label": "Position in the text", style: { width: "100%" } });
   const draw = () => {
     if (!states) return;
@@ -424,12 +516,18 @@ function stateCard(t, i, info, kind) {
   };
   slider.addEventListener("input", () => { pos = +slider.value; draw(); });
   const load = async () => {
+    if (loaded === head) return; // opening the fold again needs nothing new
+    loaded = head;
     states = null;
     area.replaceChildren(h("p", { class: "muted" }, "Loading the notebook…"));
-    try { states = arr((await api(`/api/trace/${t.id}/state?layer=${i}&head=${head}`)).states); draw(); } catch (e) { area.replaceChildren(h("p", { class: "error" }, e.message)); }
+    const want = head;
+    try {
+      const got = arr((await api(`/api/trace/${t.id}/state?layer=${i}&head=${want}`)).states);
+      if (want === head) { states = got; draw(); } // a head picked while this loaded wins
+    } catch (e) { loaded = -1; area.replaceChildren(h("p", { class: "error" }, e.message)); }
   };
-  load();
-  return h("div", { class: "card" }, h("h3", {}, "The notebook (the state)"), h("p", { class: "muted small" }, "Attention keeps every earlier letter and its memory grows with the text. This layer keeps only this fixed-size table instead."), headButtons(H, (k) => { head = k; load(); }), h("div", { style: { margin: "10px 0" } }, slider), area);
+  const card = h("div", { class: "card" }, h("h3", {}, "The notebook (the state)"), h("p", { class: "muted small" }, "Attention keeps every earlier letter and its memory grows with the text. This layer keeps only this fixed-size table instead."), headButtons(H, (k) => { head = k; load(); }), h("div", { style: { margin: "10px 0" } }, slider), area);
+  return { card, load };
 }
 
 function lensCard(t, layer, title) {

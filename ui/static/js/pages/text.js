@@ -15,7 +15,11 @@ export default {
     ));
     const picker = await chooser(app);
     main.append(guide(), picker.card);
-    if (!app.status.data) return;
+    if (!app.status.data) {
+      // The dataset in use can't be read (not UTF-8, or too short): say why, so another can be picked above.
+      if (app.status.data_error) picker.card.append(h("p", { class: "error" }, `data/${app.status.dataset}: ${app.status.data_error}`));
+      return;
+    }
 
     const d = await api("/api/data");
     const reader = h("div"), passage = h("div"), lossCard = h("div");
@@ -36,7 +40,7 @@ export default {
         h("div", { class: "stat" }, h("b", {}, split.toLocaleString()), h("span", {}, "in the train part (90%)")),
         h("div", { class: "stat" }, h("b", {}, d.val.toLocaleString()), h("span", {}, "in the test part (10%)")),
       ),
-      h("p", { class: "muted" }, "The cut is one place, not scattered pieces. Training reads random overlapping 128-letter windows from the train part, so test text mixed in among them would share letters with what the model trained on, and the test score would reward memorizing."),
+      h("p", { class: "muted" }, `The cut is one place, not scattered pieces. Training reads random overlapping ${app.info.config.context}-letter windows from the train part, so test text mixed in among them would share letters with what the model trained on, and the test score would reward memorizing.`),
     ));
     main.append(reader, passage, lossCard);
 
@@ -46,9 +50,16 @@ export default {
     let sel = app.params.has("at") ? [at, at + Math.min(+(app.params.get("len") || ctx), ctx)] : null;
     let pageStart = Math.floor(at / PAGE) * PAGE;
 
+    // Positions count letters, as the server does; JavaScript strings count UTF-16 units, which
+    // differ for letters such as emoji. So the text is split into letters before slicing or counting.
+    const letters = (s) => [...s];
+    let readerAsked = 0, passageAsked = 0; // only the latest request draws: pages can be clicked faster than they load
     async function drawReader() {
+      const me = ++readerAsked;
       const r = await api(`/api/dataset/text?start=${pageStart}&length=${PAGE}`);
-      const end = pageStart + r.text.length;
+      if (me !== readerAsked) return;
+      const chars = letters(r.text);
+      const end = pageStart + chars.length;
       const pre = h("pre", { class: "reader", "aria-label": `Characters ${pageStart} to ${end} of the dataset` });
       // Pieces of the page: train or test, picked or not. The cut is drawn by CSS and adds no text.
       const cuts = [...new Set([pageStart, end, split, ...(sel || [])].filter((x) => x >= pageStart && x <= end))].sort((a, b) => a - b);
@@ -56,12 +67,12 @@ export default {
         const [a, b] = [cuts[k], cuts[k + 1]];
         if (a === split) pre.append(h("span", { class: "cut" }));
         const picked = sel && a >= sel[0] && b <= sel[1];
-        pre.append(h("span", { class: `${a >= split ? "te" : "tr"}${picked ? " pick" : ""}` }, r.text.slice(a - pageStart, b - pageStart)));
+        pre.append(h("span", { class: `${a >= split ? "te" : "tr"}${picked ? " pick" : ""}` }, chars.slice(a - pageStart, b - pageStart).join("")));
       }
       pre.addEventListener("mouseup", () => {
         const s = getSelection();
         if (!s.rangeCount || !pre.contains(s.anchorNode)) return;
-        const off = (node, o) => { const rg = document.createRange(); rg.setStart(pre, 0); rg.setEnd(node, o); return rg.toString().length; };
+        const off = (node, o) => { const rg = document.createRange(); rg.setStart(pre, 0); rg.setEnd(node, o); return letters(rg.toString()).length; };
         const rg = s.getRangeAt(0);
         const a = pageStart + off(rg.startContainer, rg.startOffset);
         const b = s.isCollapsed ? a + ctx : Math.min(pageStart + off(rg.endContainer, rg.endOffset), a + ctx);
@@ -97,7 +108,9 @@ export default {
     }
     async function drawPassage() {
       if (!sel) { passage.replaceChildren(); return; }
+      const me = ++passageAsked;
       const r = await api(`/api/dataset/text?start=${sel[0]}&length=${sel[1] - sel[0]}`);
+      if (me !== passageAsked) return;
       const where = sel[1] + 1 <= split ? "train" : sel[0] >= split ? "test" : "both";
       const result = h("div");
       const measure = h("button", { class: "btn", type: "button" }, `How surprised is ${app.arch} here?`);

@@ -1,16 +1,27 @@
 // Calls to ui/server.py. Errors carry the server's own sentence, which the pages show as is.
 
+let page = new AbortController();
+
+// A request belongs to the page showing when it was sent. Opening another page cancels it, so a
+// slow answer can't land on the next page, and the returned signal tells the page's timers to stop.
+export function newPage() {
+  page.abort();
+  page = new AbortController();
+  return page.signal;
+}
+
 export async function api(path, body) {
-  const res = await fetch(path, body === undefined ? {} : {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+  const res = await fetch(path, {
+    signal: page.signal,
+    ...(body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const detail = data && data.detail;
     if (!detail) throw new Error(`The server had a problem (${res.status}). The terminal running pixi run ui shows what went wrong.`);
-    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+    if (typeof detail === "string") throw new Error(detail);
+    // FastAPI's checks of a request: a list of {loc, msg}. Say which field and what's wrong with it.
+    throw new Error(detail.map((d) => `${d.loc.at(-1)}: ${d.msg}`).join("; "));
   }
   return data;
 }

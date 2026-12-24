@@ -32,6 +32,7 @@ No GPU: add `-e cpu` (`pixi run -e cpu test`).
 - A new architecture goes in the tuple in `daedalus_slm/archs/__init__.py:13`, in `memory()` in `tests/test_docs.py`, and in the tables in `docs/architectures.md` and `README.md`.
 - When code changes an output the docs print, update the page and `tests/test_docs.py` together.
 - The web UI (`ui/`) shows only numbers the models produce. `ui/probe.py` records them without changing model code: it wraps each arch module's `causal_attention` and `delta_rule`, and rebuilds the Mamba-2 scan, which `tests/test_ui.py` checks against `Mixer`. Change `ui/probe.py` with `mamba2.Mixer.forward`, and the UI's training loop (`ui/trainer.py`) with `scripts/train.py`: the test checks both give the same weights.
+- A UI request runs while a model trains in the same process. Training draws batches from its own `torch.Generator`; anything a request does with torch's global generator (building an untrained model, sampling) goes inside `trainer.private_rng()`, or the run's weights stop matching `pixi run train`. `tests/test_ui.py` checks requests leave the global generator as they found it.
 - UI pages link to headings in `docs/` through `ui/links.py`, and the docs link back with "Watch it" lines. Keep explanations in one place: the UI shows, the docs explain why. `tests/test_ui.py` fails when a linked heading is renamed.
 - Diagrams are PlantUML files in `docs/diagrams/`, rendered by `pixi run docs`. After editing one, open the built page and look at it: the build only checks that each output is an SVG (`docs/conf.py`).
 

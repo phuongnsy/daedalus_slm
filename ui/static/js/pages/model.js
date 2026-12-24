@@ -75,8 +75,9 @@ export default {
     }
     async function take(start, length) {
       const r = await api(`/api/dataset/text?start=${start}&length=${length + 1}`);
-      const text = r.text.slice(0, length);
-      real = r.text[length] ?? null;
+      const chars = [...r.text]; // letters, as the server counts them, not UTF-16 units
+      const text = chars.slice(0, length).join("");
+      real = chars[length] ?? null;
       box.defaultValue = text; // not typed by the reader, so a page update may replace it
       box.value = text;
       await guess();
