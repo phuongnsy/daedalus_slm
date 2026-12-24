@@ -27,18 +27,18 @@ The parameter count each model prints first, and the validation loss it prints a
 
 | `ARCH` | Parameters | Validation loss |
 |---|---|---|
-| `llama` | 869,760 | 1.569 |
-| `gpt2` | 818,048 | 1.652 |
-| `qwen3` | 796,160 | 1.557 |
-| `qwen3moe` | 2,569,728 | 1.553 |
-| `gemma3` | 797,184 | 1.544 |
-| `mamba2` | 546,608 | 1.576 |
-| `rwkv7` | 936,064 | 1.554 |
-| `qwen35` | 867,768 | 1.553 |
+| `llama` | 869,760 | 1.558 |
+| `gpt2` | 818,048 | 1.711 |
+| `qwen3` | 796,160 | 1.556 |
+| `qwen3moe` | 2,569,728 | 1.531 |
+| `gemma3` | 797,184 | 1.541 |
+| `mamba2` | 546,608 | 1.563 |
+| `rwkv7` | 936,064 | 1.547 |
+| `qwen35` | 867,768 | 1.562 |
 
 The {term}`validation loss` is the cross-entropy on text the model never trained on; lower is better, and ln 65 = 4.17 is pure guessing. These are from one run on a GPU after 1,500 steps of 32 × 128 characters, so your numbers will differ in the second decimal, and a longer run can change the order.
 
-What to read from it: at this size and this little training, the architectures land close together. The differences between them show up mostly in cost (the next section) and at scales this project can't reach. The MoE model does not win by much despite three times the parameters, because each token still uses only 2 of the 8 experts, so its compute per token matches `qwen3`'s.
+What to read from it: at this size and this little training, every architecture except `gpt2` lands within 0.04 of the others. The differences between them show up mostly in cost (the next section) and at scales this project can't reach. The MoE model has the lowest loss, but not by much despite three times the parameters, because each token still uses only 2 of the 8 experts, so its compute per token matches `qwen3`'s.
 
 ## Which architecture needs the least memory to generate?
 
