@@ -38,7 +38,7 @@ The parameter count each model prints first, and the validation loss it prints a
 
 The {term}`validation loss` is the cross-entropy on text the model never trained on; lower is better, and ln 65 = 4.17 is pure guessing. These are from one run on a GPU after 1,500 steps of 32 × 128 characters, so your numbers will differ in the second decimal, and a longer run can change the order.
 
-What to read from it: at this size and this little training, every architecture except `gpt2` lands within 0.04 of the others. The differences between them show up mostly in cost (the next section) and at scales this project can't reach. The MoE model has the lowest loss, but not by much despite three times the parameters, because each token still uses only 2 of the 8 experts, so its compute per token matches `qwen3`'s.
+What to read from it: at this size and this little training, every architecture except `gpt2` lands within 0.04 of the others. The differences between them show up mostly in cost (the next section) and at scales this project can't reach. The MoE model has the lowest loss, but not by much despite three times the parameters, because each token's answer still comes from only 2 of the 8 experts, the same feed-forward width as `qwen3`.
 
 ## Which architecture needs the least memory to generate?
 
@@ -99,7 +99,7 @@ Qwen 3 is Llama with three changes, all in attention or the output:
 
 ## qwen3moe: more parameters, same compute
 
-A {term}`mixture of experts` replaces the one feed-forward network with 8 smaller ones (experts) and a {term}`router` that picks 2 of them for each token. The model has 3 times the parameters but each token runs through the same amount of feed-forward work as `qwen3`, since 2 × 192 = 384.
+A {term}`mixture of experts` replaces the one feed-forward network with 8 smaller ones (experts) and a {term}`router` that picks 2 of them for each token. The model has 3 times the parameters, but each token needs only the same amount of feed-forward work as `qwen3`, since 2 × 192 = 384. The PyTorch code here doesn't make that saving: it runs all 8 experts, 4 times the work, as step 3 below explains.
 
 ```{literalinclude} ../daedalus_slm/archs/qwen3moe.py
 :language: python
